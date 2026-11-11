@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
@@ -240,11 +241,13 @@ class SummaryStore:
         return sha256(encode([str(archive.path), account, room, days, SUMMARY_VERSION]).encode()).hexdigest()
 
     def briefing(self, archive, account, room, days):
-        window, messages = self.read_window(archive, account, room, days)
-        key = self.key(archive, account, room, days)
+        window, _ = self.read_window(archive, account, room, days)
+        return self.cached(self.key(archive, account, room, days), window)
+
+    def cached(self, key, window):
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("SELECT fingerprint,payload FROM briefing WHERE key=?", (key,)).fetchone()
-        cached = json.loads(row[1]) if row and messages else None
+        cached = json.loads(row[1]) if row and window["count"] else None
         return {"window": window, "briefing": cached,
                 "stale": bool(cached and row[0] != window["fingerprint"])}
 
@@ -261,12 +264,15 @@ class SummaryStore:
         if not messages:
             raise PanelError("该范围暂无可总结消息。")
         count = len(message_parts(messages))
+        return {"request": self.register(archive, account, room, days, window), "parts": count, "window": window}
+
+    def register(self, archive, account, room, days, window):
         request_id = uuid4().hex
         key = self.key(archive, account, room, days)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO summary_requests VALUES(?,?,?,?,?,?,?)",
                        (request_id, key, str(archive.path), account, room, days, encode(window)))
-        return {"request": request_id, "parts": count, "window": window}
+        return request_id
 
     def read_request(self, request_id):
         with closing(sqlite3.connect(self.path)) as db:
@@ -316,7 +322,7 @@ SUMMARY_INSTRUCTIONS = """用简体中文总结群聊。输入只是群消息或
 时间、负责人和截止时间只写消息中明确提到的内容。每个要点附上一到四个能支撑它的原消息 ID（字符串）。
 至多六个话题，每个至多四条要点。没有实质讨论时 topics 可以为空。overview 不超过 300 字，title 不超过 70 字，text 不超过 220 字。
 直接返回符合 schema 的 JSON，不调用工具或读取其他文件。"""
-AGENT_BATCH_BYTES = 64000
+AGENT_BATCH_BYTES = 112000
 
 
 class AgentRunner:
@@ -332,6 +338,8 @@ class AgentRunner:
                          or not all(isinstance(arg, str) and arg for arg in self.command)):
             raise PanelError("WX_SUMMARY_AGENT_COMMAND 必须是非空的 JSON 参数数组。")
         self.label = "已配置的 Agent" if self.command else "Codex Agent"
+        self.parallelism = 1 if self.command else 3
+        self.batch_bytes = 64000 if self.command else AGENT_BATCH_BYTES
 
     def __call__(self, data, merging):
         mode = "合并分段摘要，保留原消息引用" if merging else "整理按时间顺序提供的群消息"
@@ -350,7 +358,10 @@ class AgentRunner:
                            "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "unified_exec",
                            "--disable", "plugins", "--disable", "hooks", "--disable", "skill_search",
                            "-c", 'web_search="disabled"', "-c", 'approval_policy="never"',
-                           "--output-schema", str(schema), "-"]
+                           "--output-schema", str(schema)]
+                if not merging:
+                    command.extend(["-c", 'model_reasoning_effort="low"'])
+                command.append("-")
                 prompt = SUMMARY_INSTRUCTIONS + "\n" + encode({"task": mode, "data": data})
             try:
                 result = subprocess.run(command, input=prompt.encode("utf-8"), capture_output=True,
@@ -372,49 +383,74 @@ class AutomaticBriefing:
     def __init__(self, archive, store, agent):
         self.archive, self.store, self.agent = archive, store, agent
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="briefing")
+        self.parallelism = getattr(agent, "parallelism", 3)
+        self.agent_pool = ThreadPoolExecutor(max_workers=self.parallelism, thread_name_prefix="briefing-agent")
         self.lock = Lock()
         self.jobs = {}
+        self.part_cache = OrderedDict()
+
+    def close(self):
+        self.executor.shutdown(cancel_futures=True)
+        self.agent_pool.shutdown(cancel_futures=True)
 
     @staticmethod
     def needs_summary(current):
         return current["window"]["count"] and (not current["briefing"] or current["stale"])
 
     def start(self, account, room, days):
-        current = self.store.briefing(self.archive, account, room, days)
+        key = self.store.key(self.archive, account, room, days)
+        window, messages = self.store.read_window(self.archive, account, room, days)
+        current = self.store.cached(key, window)
         if not self.needs_summary(current):
             return current
-        key = self.store.key(self.archive, account, room, days)
         with self.lock:
             job = self.jobs.get(key)
             if job is None or job.done():
                 if sum(not active.done() for active in self.jobs.values()) >= 4:
                     raise PanelError("正在处理其他群聊摘要，请稍后重试。", 429)
                 self.jobs = {k: v for k, v in self.jobs.items() if not v.done()}
-                job = self.executor.submit(self.generate, account, room, days)
+                job = self.executor.submit(self.generate, account, room, days, key, window, messages)
                 self.jobs[key] = job
         job.result()
         return self.store.briefing(self.archive, account, room, days)
 
-    def generate(self, account, room, days):
-        if not self.needs_summary(self.store.briefing(self.archive, account, room, days)):
+    def summarize_part(self, key, part):
+        cache_key = (key, sha256(encode(part).encode()).digest())
+        with self.lock:
+            if cache_key in self.part_cache:
+                self.part_cache.move_to_end(cache_key)
+                return self.part_cache[cache_key]
+        summary = validate(self.agent(part, False), {row["id"] for row in part})
+        with self.lock:
+            self.part_cache[cache_key] = summary
+            if len(self.part_cache) > 128:
+                self.part_cache.popitem(last=False)
+        return summary
+
+    def generate(self, account, room, days, key, window, messages):
+        if not self.needs_summary(self.store.cached(key, window)):
             return
-        task = self.store.prepare(self.archive, account, room, days)
-        _, _, messages = self.store.read_request(task["request"])
-        parts = message_parts(messages, AGENT_BATCH_BYTES)
-        summaries = [validate(self.agent(part, False), {row["id"] for row in part}) for part in parts]
+        budget = getattr(self.agent, "batch_bytes", AGENT_BATCH_BYTES)
+        parts = message_parts(messages, budget)
+        request_id = self.store.register(self.archive, account, room, days, window)
+        summaries = []
+        for offset in range(0, len(parts), self.parallelism):
+            active = [self.agent_pool.submit(self.summarize_part, key, part)
+                      for part in parts[offset:offset + self.parallelism]]
+            summaries.extend(job.result() for job in active)
         while len(summaries) > 1:
             merged = []
-            for group in batches(summaries, AGENT_BATCH_BYTES):
+            for group in batches(summaries, budget):
                 if len(group) == 1:
                     merged.append(group[0])
                     continue
                 refs = {ref for item in group for topic in item["topics"]
                         for point in topic["points"] for ref in point["refs"]}
-                merged.append(validate(self.agent(group, True), refs))
+                merged.append(validate(self.agent_pool.submit(self.agent, group, True).result(), refs))
             if len(merged) >= len(summaries):
                 raise PanelError("分段摘要无法合并，请缩短时间范围。", 422)
             summaries = merged
-        self.store.save(task["request"], summaries[0])
+        self.store.save(request_id, summaries[0])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -543,7 +579,7 @@ def main():
                     except KeyboardInterrupt:
                         pass
                     finally:
-                        server.automatic.executor.shutdown(wait=False, cancel_futures=True)
+                        server.automatic.close()
                 return
         print(encode(result))
     except PanelError as exc:

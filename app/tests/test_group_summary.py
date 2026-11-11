@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
-from threading import Event
+from threading import Barrier, Event, Lock
 import time
 import unittest
 from unittest.mock import patch
@@ -138,7 +138,7 @@ class GroupSummaryTests(unittest.TestCase):
             return self.summary("1")
 
         automatic = AutomaticBriefing(self.reader, self.store, agent)
-        self.addCleanup(automatic.executor.shutdown)
+        self.addCleanup(automatic.close)
         with ThreadPoolExecutor(max_workers=2) as clients:
             first = clients.submit(automatic.start, "", ROOM, 1)
             self.assertTrue(entered.wait(5))
@@ -155,12 +155,44 @@ class GroupSummaryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.archive_path)) as db, db:
             db.execute("UPDATE msgs SET text='改为周六提交。' WHERE id=1")
         automatic = AutomaticBriefing(self.reader, self.store, lambda rows, merging: self.summary("5"))
-        self.addCleanup(automatic.executor.shutdown)
+        self.addCleanup(automatic.close)
         with self.assertRaises(PanelError):
             automatic.start("", ROOM, 1)
         previous = self.store.briefing(self.reader, "", ROOM, 1)
         self.assertTrue(previous["stale"])
         self.assertEqual(previous["briefing"]["request"], task)
+
+    def test_long_range_runs_parts_concurrently_and_reuses_unchanged_parts(self):
+        with closing(sqlite3.connect(self.archive_path)) as db, db:
+            db.executemany("INSERT INTO msgs(id,chat,ts,sender,kind,text) VALUES(?,?,?,'合成成员','text',?)",
+                           [(i, ROOM, self.now - 18 + i, char * 500)
+                            for i, char in [(10, "甲"), (11, "乙"), (12, "丙")]])
+        calls = []
+        barrier, lock = Barrier(3, timeout=5), Lock()
+
+        def agent(rows, merging):
+            if merging:
+                refs = [p["refs"][0] for row in rows for t in row["topics"] for p in t["points"]]
+                self.assertEqual(refs[:3], ["1", "11", "12"])
+                return self.summary(refs[-1])
+            with lock:
+                calls.append([row["id"] for row in rows])
+                first_wave = len(calls) <= 3
+            if first_wave:
+                barrier.wait()
+            return self.summary(rows[0]["id"])
+
+        automatic = AutomaticBriefing(self.reader, self.store, agent)
+        self.addCleanup(automatic.close)
+        with patch("wxkit.group_summary.AGENT_BATCH_BYTES", 1800):
+            self.assertTrue(automatic.start("", ROOM, 1)["briefing"])
+            self.assertEqual(len(calls), 3)
+            with closing(sqlite3.connect(self.archive_path)) as db, db:
+                db.execute("INSERT INTO msgs(id,chat,ts,sender,kind,text) VALUES(13,?,?,'合成成员','text','补充')",
+                           (ROOM, self.now))
+            self.assertFalse(automatic.start("", ROOM, 1)["stale"])
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[-1], ["12", "13"])
 
 
 if __name__ == "__main__":
