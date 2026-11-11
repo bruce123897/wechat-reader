@@ -53,6 +53,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Proxy http://127.0.0.1:789
 python -B app/wxkit/group_summary.py
 ```
 
-搜索并选中一个群聊，切换近 1、3 或 7 天，再点「交给 Agent 总结」。将面板给出的指令发给你选用的 Agent。能读到此仓库并执行 Python 的 Agent 可以使用同一个 Skill，按任务编号读取消息、提交结果。提交后面板会自动显示话题和要点，每条要点可点开原消息上下文。
+搜索并选中一个群聊，再切换近 1、3 或 7 天。已有摘要会先显示，首次打开或归档有变化时，面板会自动调用 Agent。摘要生成后可点开每条要点的原消息和上下文。面板默认通过已登录的 Codex CLI 调用 Codex，选中范围内的正文会随请求发送给 Codex。
 
-面板默认读取项目内的定制版归档，尚无定制版归档时读取项目的独立版归档。多份归档可用 `--archive` 指定。摘要按群和时间范围缓存，归档变化后可以创建更新任务。已有归档的最新消息决定可总结的范围。[Skill 调用说明](SKILL.md#群聊总结)
+也可直接在你选用的 Agent 里调用 Wechat Reader Skill，例如请它「总结某个群最近三天」。Agent 会完成查找、整理和提交，结果同时保存在面板的摘要缓存中。[Skill 调用说明](SKILL.md#群聊总结)
+
+如需给面板配置其他 Agent，在启动前设置环境变量 `WX_SUMMARY_AGENT_COMMAND`，值为 JSON 字符串数组，首项为可执行文件，其余为参数。适配程序从 UTF-8 标准输入读取含 `instructions`、`task`、`schema`、`data` 的 JSON，从标准输出返回符合 schema 的摘要 JSON。大范围可能分成多次调用，`task` 区分提取和合并。
+
+面板默认读取项目内的定制版归档，尚无定制版归档时读取项目的独立版归档。多份归档可用 `--archive` 指定。摘要按群和时间范围缓存。已有归档的最新消息决定可总结的范围。

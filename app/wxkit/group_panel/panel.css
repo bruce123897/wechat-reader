@@ -463,26 +463,3 @@ dialog h2 {
     padding:32px 12px
   }
 }
-
-#handoff h2 {
-  font-size:16px;
-  margin-bottom:9px
-}
-
-#instruction {
-  display:block;
-  width:100%;
-  padding:9px;
-  border:1px solid var(--line);
-  border-radius:7px;
-  resize:vertical;
-  font:inherit;
-  font-size:13px;
-  color:var(--ink);
-  background:#f9fcfa;
-  margin-bottom:8px
-}
-
-#copy-status {
-  margin-left:7px
-}

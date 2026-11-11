@@ -1,6 +1,6 @@
 "use strict";
 const el = id => document.getElementById(id);
-const state = { group: null, groups: [], days: 1, view: 0, search: 0, generating: false, payload: null, skill: "", pending: null };
+const state = { group: null, groups: [], days: 1, view: 0, search: 0, agent: "Codex Agent", jobs: new Map() };
 const dates = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const date = stamp => stamp ? dates.format(new Date(stamp * 1000)) : "暂无";
 const key = group => JSON.stringify([group.account, group.room]);
@@ -51,7 +51,8 @@ async function search() {
     const data = await request("/api/groups?" + new URLSearchParams({ q: el("search").value }));
     if (id !== state.search) return;
     state.groups = data.groups;
-    state.skill = data.skill;
+    state.agent = data.agent;
+    el("subtitle").textContent = "选群或切换天数后，所选范围的消息会交给 " + state.agent + " 自动总结。";
     el("source").textContent = data.source;
     el("group-status").textContent = data.total ? `找到 ${data.total} 个群聊${data.total > 80 ? "，显示前 80 个" : ""}` : "没有找到匹配的群聊";
     drawGroups();
@@ -60,14 +61,7 @@ async function search() {
   }
 }
 function selection() { return { account: state.group.account, room: state.group.room, days: state.days }; }
-function control() {
-  const button = el("generate");
-  button.disabled = !state.group || !state.payload?.window.count || state.generating;
-  button.textContent = state.generating ? "正在创建任务…" : state.payload?.briefing ? "创建更新任务" : "交给 Agent 总结";
-}
 function render(payload) {
-  state.payload = payload;
-  control();
   const win = payload.window;
   el("window-meta").textContent = date(win.start) + " — " + date(win.end) + " · " + win.count + " 条可总结";
   if (!win.count) {
@@ -76,7 +70,7 @@ function render(payload) {
   }
   const entry = payload.briefing;
   if (!entry) {
-    empty("准备生成这段群聊的摘要", "点击「交给 Agent 总结」，再将面板给出的指令发给你选用的 Agent。");
+    empty("正在总结群聊", state.agent + " 正在整理话题和要点。");
     return;
   }
   const overview = node("article", null, "overview");
@@ -104,27 +98,43 @@ function render(payload) {
     cards.append(card);
   }
   el("results").replaceChildren(overview, cards);
-  if (payload.stale) banner("归档内容或时间范围已变化。当前显示上次摘要，可创建更新任务。");
+}
+function automaticSummary(scope) {
+  const id = JSON.stringify(scope);
+  if (!state.jobs.has(id)) {
+    const job = request("/api/generate", scope).finally(() => state.jobs.delete(id));
+    state.jobs.set(id, job);
+  }
+  return state.jobs.get(id);
 }
 async function load() {
   const view = ++state.view;
-  state.payload = null;
-  state.pending = null;
-  el("handoff").hidden = true;
-  control();
+  el("retry").hidden = true;
   banner("");
   el("window-meta").textContent = "";
   if (!state.group) return;
+  const scope = selection();
   el("group-title").textContent = state.group.label;
-  el("subtitle").textContent = "按话题整理讨论、决定、待办与待确认事项。";
   empty("正在检查归档", "读取所选时间范围及已有摘要。");
+  let current;
   try {
-    const payload = await request("/api/briefing?" + new URLSearchParams(selection()));
-    if (view === state.view) render(payload);
+    current = await request("/api/briefing?" + new URLSearchParams(scope));
+    if (view !== state.view) return;
+    render(current);
+    if (!current.window.count || (current.briefing && !current.stale)) return;
+    banner(current.briefing ? "正在更新摘要，暂时显示上次结果。" : "已自动开始总结，消息较多时会分段处理。");
+    const updated = await automaticSummary(scope);
+    if (view !== state.view) return;
+    render(updated);
+    banner(updated.stale ? "总结期间又有新消息。下次打开时会更新。" : "");
   } catch (error) {
-    if (view === state.view) empty("读取摘要失败", error.message);
+    if (view !== state.view) return;
+    if (!current?.briefing) empty("暂时无法显示摘要", error.message);
+    else banner(error.message + " 当前显示上次摘要。");
+    el("retry").hidden = false;
   }
 }
+el("retry").addEventListener("click", load);
 let contextRequest = 0;
 async function showContext(group, id) {
   const requestId = ++contextRequest;
@@ -144,54 +154,6 @@ async function showContext(group, id) {
     if (requestId === contextRequest && dialog.open) body.replaceChildren(node("p", error.message));
   }
 }
-async function checkResult(task, scope, view) {
-  if (view !== state.view || task !== state.pending) return;
-  try {
-    const payload = await request("/api/briefing?" + new URLSearchParams(scope));
-    if (view !== state.view || task !== state.pending) return;
-    if (payload.briefing?.request === task) {
-      state.pending = null;
-      el("handoff").hidden = true;
-      banner("");
-      render(payload);
-      return;
-    }
-  } catch {
-    // A temporary archive read failure does not change the task.
-  }
-  setTimeout(() => checkResult(task, scope, view), 4000);
-}
-el("generate").addEventListener("click", async () => {
-  const view = state.view;
-  const scope = selection();
-  state.generating = true;
-  control();
-  try {
-    const task = await request("/api/requests", scope);
-    if (view !== state.view) return;
-    state.pending = task.request;
-    el("instruction").value = `请按 ${state.skill} 的「群聊总结」流程处理任务 ${task.request}，读完 ${task.parts} 个分段后提交摘要，供面板显示。`;
-    el("handoff").hidden = false;
-    el("copy-status").textContent = "";
-    banner("等待 Agent 提交摘要。提交后此面板会自动刷新。");
-    checkResult(task.request, scope, view);
-  } catch (error) {
-    if (view === state.view) banner(error.message);
-  } finally {
-    state.generating = false;
-    control();
-  }
-});
-el("copy").addEventListener("click", async () => {
-  const input = el("instruction");
-  try {
-    await navigator.clipboard.writeText(input.value);
-    el("copy-status").textContent = "已复制";
-  } catch {
-    input.select();
-    el("copy-status").textContent = "指令已选中，请按 Ctrl+C 复制";
-  }
-});
 document.querySelectorAll("[data-days]").forEach(button => button.addEventListener("click", () => {
   state.days = Number(button.dataset.days);
   document.querySelectorAll("[data-days]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));

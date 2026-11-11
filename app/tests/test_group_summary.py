@@ -1,9 +1,11 @@
 """Group briefing handoff regressions, using only synthetic messages."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -11,7 +13,7 @@ from unittest.mock import patch
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 from wxkit.archive import SCHEMA
-from wxkit.group_summary import ArchiveReader, PanelError, SummaryStore
+from wxkit.group_summary import ArchiveReader, AutomaticBriefing, PanelError, SummaryStore
 
 ROOM = "synthetic@chatroom"
 OTHER = "another@chatroom"
@@ -124,6 +126,41 @@ class GroupSummaryTests(unittest.TestCase):
                         for row in self.store.input(task, part)["messages"]]
         rebuilt = "".join(row["text"] for row in all_messages if row["id"] == "1")
         self.assertEqual(rebuilt, "合成内容" * 5000)
+
+    def test_automatic_generation_coalesces_and_reuses_cache(self):
+        calls = []
+        entered, finish = Event(), Event()
+
+        def agent(messages, merging):
+            calls.append([row["id"] for row in messages])
+            entered.set()
+            self.assertTrue(finish.wait(5))
+            return self.summary("1")
+
+        automatic = AutomaticBriefing(self.reader, self.store, agent)
+        self.addCleanup(automatic.executor.shutdown)
+        with ThreadPoolExecutor(max_workers=2) as clients:
+            first = clients.submit(automatic.start, "", ROOM, 1)
+            self.assertTrue(entered.wait(5))
+            second = clients.submit(automatic.start, "", ROOM, 1)
+            finish.set()
+            self.assertEqual(first.result()["briefing"], second.result()["briefing"])
+        cached = automatic.start("", ROOM, 1)
+        self.assertFalse(cached["stale"])
+        self.assertEqual(calls, [["1", "6"]])
+
+    def test_automatic_update_preserves_previous_on_invalid_output(self):
+        task = self.create()
+        self.store.save(task, self.summary("1"))
+        with closing(sqlite3.connect(self.archive_path)) as db, db:
+            db.execute("UPDATE msgs SET text='改为周六提交。' WHERE id=1")
+        automatic = AutomaticBriefing(self.reader, self.store, lambda rows, merging: self.summary("5"))
+        self.addCleanup(automatic.executor.shutdown)
+        with self.assertRaises(PanelError):
+            automatic.start("", ROOM, 1)
+        previous = self.store.briefing(self.reader, "", ROOM, 1)
+        self.assertTrue(previous["stale"])
+        self.assertEqual(previous["briefing"]["request"], task)
 
 
 if __name__ == "__main__":
