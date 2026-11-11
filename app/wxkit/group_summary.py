@@ -128,7 +128,9 @@ class ArchiveReader:
         table = "msgs" if self.mode == "定制版归档" else "messages"
         with closing(self.connect()) as db:
             db.execute("BEGIN")
-            total = db.execute(f"SELECT count(*) FROM {table} m WHERE {window}", values).fetchone()[0]
+            total, archived_latest = db.execute(
+                f"SELECT count(*), max(m.ts) FROM {table} m WHERE {window}", values
+            ).fetchone()
             if total > MAX_MESSAGES:
                 raise PanelError("此时间段消息过多，请切换到更短的范围。", 413)
             messages = [
@@ -138,7 +140,8 @@ class ArchiveReader:
             ]
         fingerprint = sha256(encode(messages).encode()).hexdigest()
         return {"start": start, "end": end, "latest": messages[-1]["ts"] if messages else None, "total": total,
-                "count": len(messages), "fingerprint": fingerprint, "messages": messages}
+                "archived_latest": archived_latest, "count": len(messages),
+                "fingerprint": fingerprint, "messages": messages}
 
     def context(self, account, room, message_id):
         scope, args = self.scope(account, room)
