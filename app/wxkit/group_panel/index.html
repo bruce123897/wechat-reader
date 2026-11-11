@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>群聊速览 · Wechat Reader</title>
+<link rel="stylesheet" href="/panel.css">
+<script src="/panel.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <header class="brand"><span class="mark" aria-hidden="true">W</span><div><strong>Wechat Reader</strong><small>本机聊天归档</small></div></header>
+    <label class="search-label" for="search">群聊</label>
+    <div class="searchbox"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="输入群名或备注" autocomplete="off"></div>
+    <p id="group-status" class="hint" aria-live="polite">正在读取归档…</p>
+    <nav id="groups" aria-label="群聊列表"></nav>
+  </aside>
+  <main>
+    <div class="top"><span>归档 / 群聊总结</span><span id="source" class="badge">本机</span></div>
+    <header class="hero">
+      <div><h1 id="group-title">群聊速览</h1><p id="subtitle">选择一个群，查看这几天聊了什么。</p></div>
+      <button id="generate" class="primary" type="button" disabled>交给 Agent 总结</button>
+    </header>
+    <div class="toolbar">
+      <div class="ranges" role="group" aria-label="时间范围">
+        <button data-days="1" aria-pressed="true">近 1 天</button><button data-days="3" aria-pressed="false">近 3 天</button><button data-days="7" aria-pressed="false">近 7 天</button>
+      </div>
+      <span id="window-meta" class="hint"></span>
+    </div>
+    <p id="activity" role="status" class="activity" hidden></p>
+    <section id="handoff" class="overview" aria-label="Agent 调用指令" hidden>
+      <h2>把这条指令发给 Agent</h2>
+      <textarea id="instruction" rows="4" readonly aria-label="可复制的 Agent 指令"></textarea>
+      <button id="copy" class="ref" type="button">复制指令</button>
+      <span id="copy-status" role="status" class="hint"></span>
+    </section>
+    <section id="results" aria-label="摘要结果" aria-live="polite">
+      <div class="empty"><span aria-hidden="true">◎</span><h2>选择一个群聊</h2><p>AI 会整理话题、决定与待办，每条要点附原消息入口。</p></div>
+    </section>
+  </main>
+</div>
+<dialog id="context">
+  <header><div><h2>原消息与上下文</h2></div><form method="dialog"><button aria-label="关闭原消息" class="close">×</button></form></header>
+  <div id="context-body" aria-live="polite"></div>
+</dialog>
+</body>
+</html>

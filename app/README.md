@@ -44,3 +44,15 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Proxy http://127.0.0.1:789
 ## 作为 AI 技能使用
 
 把本文件夹放到 `~/.claude/skills/wechat-reader/`，Claude Code 会自动加载。AI 可以直接用 `wx` 命令读取和搜索你的聊天记录。
+
+## 群聊总结面板
+
+在仓库根目录启动面板，然后打开 [本机群聊总结](http://127.0.0.1:8765/)。
+
+```powershell
+python -B app/wxkit/group_summary.py
+```
+
+搜索并选中一个群聊，切换近 1、3 或 7 天，再点「交给 Agent 总结」。将面板给出的指令发给你选用的 Agent。能读到此仓库并执行 Python 的 Agent 可以使用同一个 Skill，按任务编号读取消息、提交结果。提交后面板会自动显示话题和要点，每条要点可点开原消息上下文。
+
+面板默认读取项目内的定制版归档，尚无定制版归档时读取项目的独立版归档。多份归档可用 `--archive` 指定。摘要按群和时间范围缓存，归档变化后可以创建更新任务。已有归档的最新消息决定可总结的范围。[Skill 调用说明](SKILL.md#群聊总结)
