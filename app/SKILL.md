@@ -39,7 +39,7 @@ metadata:
 
 收到群名和天数后，由当前 Agent 执行完整流程。先通过 `groups` 搜索，用选中群聊的 `room` 和 `account` 创建任务，读取全部分段，整理后执行 `save`。提交成功后直接向用户展示摘要，面板也能读取同一结果。已有任务编号时直接从 `input` 开始。同名群结合最近归档时间或标识确认。用户只给群名时默认近 1 天。
 
-在此 Skill 所在的 `app` 目录运行以下命令。跨目录执行时，使用 `wxkit/group_summary.py` 的绝对路径。
+在 Wechat Reader 仓库的 `app` 目录运行以下命令。Skill 由其他应用导入时，使用项目脚本的绝对路径。本机路径为 `D:\项目\wechat-reader\app\wxkit\group_summary.py`。
 
 ```powershell
 python -B wxkit/group_summary.py groups --query '群名'

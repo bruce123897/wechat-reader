@@ -57,6 +57,8 @@ python -B app/wxkit/group_summary.py
 
 也可直接在你选用的 Agent 里调用 Wechat Reader Skill，例如请它「总结某个群最近三天」。Agent 会完成查找、整理和提交，结果同时保存在面板的摘要缓存中。[Skill 调用说明](SKILL.md#群聊总结)
 
+WorkBuddy 和 DeepSeek Harness 可共用仓库中的 [群聊总结 Skill](../.agents/skills/wechat-reader-summary/SKILL.md)。在 WorkBuddy 的「技能 → 添加技能 → 上传技能」导入 `wechat-reader-summary` 技能包，并为任务选择本机 Wechat Reader 项目目录。DeepSeek Harness 从本仓库启动后可在技能列表选择 `wechat-reader-summary`。然后在对应 Agent 的对话中输入「用 wechat-reader-summary 总结某群最近三天」，该 Agent 会完成流程并把结果写入同一面板缓存。
+
 如需给面板配置其他 Agent，在启动前设置环境变量 `WX_SUMMARY_AGENT_COMMAND`，值为 JSON 字符串数组，首项为可执行文件，其余为参数。适配程序从 UTF-8 标准输入读取含 `instructions`、`task`、`schema`、`data` 的 JSON，从标准输出返回符合 schema 的摘要 JSON。大范围可能分成多次调用，`task` 区分提取和合并。
 
 面板默认读取项目内的定制版归档，尚无定制版归档时读取项目的独立版归档。多份归档可用 `--archive` 指定。摘要按群和时间范围缓存。已有归档的最新消息决定可总结的范围。
