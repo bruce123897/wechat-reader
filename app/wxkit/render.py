@@ -12,6 +12,7 @@
 总输出超过上限（默认 6000 字，--max 改）时截断并提示怎么缩小范围。
 """
 import json
+import re
 import sys
 
 from . import timeutil
@@ -45,11 +46,36 @@ class Out:
             sys.stdout.write(f'…（输出到上限 {self.max} 字截断。{hint}）\n')
 
 
-def body(db, r, width=300, room=None):
+def image_excerpt(text, q, radius=20):
+    """取第一次关键词命中前后各约二十字，超出部分省略。"""
+    if q.startswith('re:'):
+        match = re.search(q[3:], text, re.I)
+    else:
+        matches = [re.search(re.escape(term).replace('%', '.*').replace('_', '.'), text, re.I)
+                   for term in q.split()]
+        match = min((m for m in matches if m), key=lambda m: m.start(), default=None)
+    if not match:
+        return None
+    start, end = max(0, match.start() - radius), min(len(text), match.end() + radius)
+    return ('…' if start else '') + text[start:end] + ('…' if end < len(text) else '')
+
+
+def body(db, r, width=300, room=None, query=None):
     """一条消息的正文（含撤回、引用、@ 标记）。"""
     t = (r['text'] or '').replace('\r', '').replace('\n', '⏎')
     if width and len(t) > width:
         t = t[:width] + f'…(+{len(t) - width}字 #{r["id"]})'
+    if r['kind'] == 'image':
+        txt, source = db.image_text(r['id'])
+        if txt:
+            # msg/--full 保留全文换行；紧凑预览把换行显示为 ⏎。
+            image = txt if not width else txt.replace('\r', '').replace('\n', '⏎')
+            snippet = image_excerpt(image, query) if query else None
+            if snippet is not None:
+                image = snippet + f' #{r["id"]}'
+            elif width and len(image) > 40:
+                image = image[:40] + f'…(+{len(image) - 40}字 #{r["id"]})'
+            t += ' [图·文字]' + ('（缩略图）' if source == 'thumb' else '') + image
     ex = extra(r) if r['kind'] == 'quote' and r['extra'] else None
     if ex and ex.get('ref'):
         ref = ex['ref'].replace('\n', '⏎')
@@ -74,16 +100,16 @@ def who(db, r, private_name='对方'):
     return private_name
 
 
-def lines(db, rows, out, width=300, private_name='对方', mark=None):
+def lines(db, rows, out, width=300, private_name='对方', mark=None, query=None):
     """一个会话内的消息，按发言人合并。mark 是一组消息 id，这些消息正文前加 » 标出。"""
     last = d0 = None; t0 = 0
     for r in rows:
         d = timeutil.fmt(r['ts'], '%m-%d'); hm = timeutil.fmt(r['ts'], '%H:%M')
         sd = who(db, r, private_name)
-        b = body(db, r, width)
+        b = body(db, r, width, query=query if mark and r['id'] in mark else None)
         if mark and r['id'] in mark:
             b = '» ' + b
-        if sd != last or d != d0:
+        if sd != last or d != d0 or r['ts'] - t0 >= 3600:
             ok = out(f'{d + " " if d != d0 else ""}{hm} {sd}：{b}')
             last, d0, t0 = sd, d, r['ts']
         else:
@@ -108,12 +134,12 @@ def by_chat(db, rows, out, width=300, order='first'):
     return True
 
 
-def flat(db, rows, out, width=200, show_chat=True):
+def flat(db, rows, out, width=200, show_chat=True, query=None):
     """一行一条，带会话名（搜索结果用）。"""
     for r in rows:
         head = timeutil.fmt(r['ts'])
         ch = db.display(r['chat']) + '｜' if show_chat else ''
-        if not out(f'{head} {ch}{who(db, r, db.display(r["chat"]))}：{body(db, r, width)}'):
+        if not out(f'{head} {ch}{who(db, r, db.display(r["chat"]))}：{body(db, r, width, query=query)}'):
             return False
     return True
 

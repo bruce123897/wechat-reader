@@ -34,8 +34,19 @@ def _txt(b):
     return b or ''
 
 
+MSG_DB = re.compile(r'^(biz_)?message_\d+\.db$')   # biz_message_N.db = 服务号/公众号消息
+
+
 def _shard(fname):
-    return int(re.search(r'_(\d+)\.db$', fname).group(1))
+    """message_N.db → N；biz_message_N.db → 100+N（和普通消息分开，避免 (shard, chat, local_id) 撞车）。"""
+    n = int(re.search(r'_(\d+)\.db$', fname).group(1))
+    return 100 + n if fname.startswith('biz_') else n
+
+
+def _biz_allow():
+    from . import config
+    v = config.load().get('biz_chats') or ''
+    return {s.strip() for s in str(v).split(',') if s.strip()}
 
 
 class Ingest:
@@ -81,10 +92,11 @@ class Ingest:
         since_seq = (int(time.time()) - RESCAN) * 1000
         stats = [0, 0, 0]
         tables = [t for (t,) in m.execute("select name from sqlite_master where type='table' and name like 'Msg\\_%' escape '\\'")]
+        allow = _biz_allow() if fname.startswith('biz_') else None
         for tbl in tables:
             chat = by_md5.get(tbl[4:])
-            if not chat:
-                continue
+            if not chat or (allow is not None and chat not in allow):
+                continue   # 服务号库里只收 biz_chats 列出的会话（默认只有微信支付）
             last = cur.get(tbl, 0)
             rows = m.execute(f'select local_id, server_id, local_type, real_sender_id, create_time, source,'
                              f' message_content, packed_info_data from {tbl} where local_id > ? or sort_seq > ?',
@@ -157,7 +169,7 @@ class Ingest:
     def reparse(self):
         out = {}
         for f in sorted(os.listdir(self.acct.mirror)):
-            if re.match(r'^message_\d+\.db$', f):
+            if MSG_DB.match(f):
                 out[f] = self.messages(f, full=True)
         from . import voice
         voice.apply_text(self.c)   # 重新整理会把语音正文冲掉，补回转写
@@ -177,11 +189,11 @@ class Ingest:
         if 'favorite.db' in changed or not archive.kv_get(self.c, 'favs'):
             out['favs'] = social.refresh_favs(self.c, self.acct.mirror); archive.kv_set(self.c, 'favs', 1)
         for f in sorted(changed):
-            if f.startswith('message_'):
+            if MSG_DB.match(f):
                 out[f] = self.messages(f)
         if not archive.kv_get(self.c, 'built'):
             for f in sorted(os.listdir(self.acct.mirror)):
-                if re.match(r'^message_\d+\.db$', f) and f not in changed:
+                if MSG_DB.match(f) and f not in changed:
                     out[f] = self.messages(f)
             with self.c:
                 archive.kv_set(self.c, 'built', int(time.time()))

@@ -2,9 +2,6 @@
 新增命令：写一个 cmd_xxx(db, a)，再在 build() 里加一段。
 """
 import argparse
-import csv
-import html
-import io
 import json
 import os
 import re
@@ -12,8 +9,9 @@ import sqlite3
 import sys
 import time
 
-from . import archive, config, keys, render, timeutil
-from .query import DB, extra, is_noise
+from . import config, render, timeutil
+from .query import DB, extra, is_noise, _ctx_blocks
+from .pay import transfers  # 保留脚本导入兼容
 
 EVENT_KINDS = ('recall', 'friend_added', 'group_join', 'group_leave', 'group_rename', 'group_admin',
                'group_disband', 'payment', 'redpacket_open')
@@ -40,8 +38,7 @@ def _cursor_file(db):
 
 def _freshness(db):
     """档案库落后多久了（后台没跑时提醒）。"""
-    from . import daemon
-    st = daemon.read_status()
+    st = config.read_status()
     hb = st.get('heartbeat', 0)
     if time.time() - hb > 90:
         return f'⚠ 后台同步没在运行（上次 {timeutil.fmt(hb) if hb else "从未"}），结果可能不是最新：先 wx sync 或 wx daemon start'
@@ -145,6 +142,20 @@ def cmd_find(db, a):
         out(f'…共 {len(res)} 个，加 -n 看更多')
 
 
+def cmd_alias(db, a):
+    if a.rm:
+        db.set_alias(a.rm, remove=True)
+        print(f'已删除别名：{a.rm}')
+    elif a.name and a.target:
+        user = db.set_alias(a.name, a.target)
+        print(f'{a.name} → {db.brief(user)}')
+    elif a.name or a.target:
+        raise SystemExit('!! 用法：wx alias 别名 目标；wx alias；wx alias --rm 别名')
+    else:
+        for name, user in sorted(db.aliases().items()):
+            print(f'{name} → {db.brief(user)}')
+
+
 def cmd_members(db, a):
     room = db.chat(a.group)
     out = _out(a)
@@ -214,6 +225,9 @@ def cmd_read(db, a):
 def _read_one(db, a, chat, out):
     since, until = _range(a, None)
     kinds = a.kind.split(',') if a.kind else None
+    note = db.history_notice(timeutil.when(a.around) if a.around else since, until, [chat])
+    if note:
+        print(note, file=sys.stderr) if a.json else out(note)
     if a.around:
         t = timeutil.when(a.around)
         rows = db.msgs(chat=chat, until=t, limit=a.n // 2, newest=True, kinds=kinds) + \
@@ -229,42 +243,6 @@ def _read_one(db, a, chat, out):
     return rows
 
 
-def _window(db, hit, n):
-    """命中行在同一会话里前后各 n 条（按 ts, local_id 顺序），结果含命中行、按时间正序。"""
-    chat, ts, lid = hit['chat'], hit['ts'], hit['local_id']
-    before = db.c.execute('select * from msgs where chat=? and (ts<? or (ts=? and local_id<?)) '
-                          'order by ts desc, local_id desc limit ?', (chat, ts, ts, lid, n)).fetchall()
-    after = db.c.execute('select * from msgs where chat=? and (ts>? or (ts=? and local_id>?)) '
-                         'order by ts, local_id limit ?', (chat, ts, ts, lid, n)).fetchall()
-    return before[::-1] + [hit] + after
-
-
-def _ctx_blocks(db, hits, n):
-    """把每条命中的上下文窗口按会话聚合，重叠/相邻的合并成一段。返回 [(chat, rows)] 和命中 id 集合。"""
-    hit_ids = {r['id'] for r in hits}
-    per_chat = {}
-    for h in hits:
-        per_chat.setdefault(h['chat'], []).append(h)
-    blocks = []
-    for chat, hs in per_chat.items():
-        rows, contig = {}, set()
-        for h in hs:
-            win = _window(db, h, n)
-            for r in win:
-                rows[r['id']] = r
-            for a_, b_ in zip(win, win[1:]):
-                contig.add((a_['id'], b_['id']))   # 同一窗口内相邻 → 之间没有缺口
-        cur = []
-        for r in sorted(rows.values(), key=lambda r: (r['ts'], r['local_id'])):
-            if cur and (cur[-1]['id'], r['id']) not in contig:
-                blocks.append((chat, cur)); cur = []
-            cur.append(r)
-        if cur:
-            blocks.append((chat, cur))
-    blocks.sort(key=lambda b: b[1][0]['ts'])
-    return blocks, hit_ids
-
-
 def cmd_search(db, a):
     since, until = _range(a, None if a.all_time else f'{a.days_opt or a.days}d')
     chats = _chats(db, a.within) if a.within else None
@@ -272,8 +250,11 @@ def cmd_search(db, a):
     sender = None
     if a.sender:
         sender = db.me if a.sender in ('我', 'me') else (db.resolve(a.sender) or [a.sender])[0]
+    note = db.history_notice(since, until, chats)
+    if note:
+        print(note, file=sys.stderr) if a.json else _out(a)(note)
     rows = db.msgs(chat=chat, chats=chats if chats and not chat else None, since=since, until=until, q=a.q,
-                   sender=sender, kinds=a.kind.split(',') if a.kind else None, limit=a.n, newest=True)
+                   include_images=not a.no_img, sender=sender, kinds=a.kind.split(',') if a.kind else None, limit=a.n, newest=True)
     if a.json:
         return render.as_json(db, rows)
     out = _out(a)
@@ -288,11 +269,11 @@ def cmd_search(db, a):
         for c, brows in blocks:
             if not out(f'■ {db.display(c)}'):
                 break
-            if not render.lines(db, brows, out, _width(a, 200), mark=hit_ids):
+            if not render.lines(db, brows, out, _width(a, 200), mark=hit_ids, query=a.q):
                 break
         out.done('缩短 --days、调小 --ctx，或 wx read <名字> 看整段')
         return
-    render.flat(db, rows, out, _width(a, 200), show_chat=not chat)
+    render.flat(db, rows, out, _width(a, 200), show_chat=not chat, query=a.q)
     out.done('加 --in 某人、--ctx N 看上下文，或缩短 --days')
 
 
@@ -309,79 +290,25 @@ def cmd_msg(db, a):
 
 
 # ---------- 钱 ----------
-def transfers(db, since, until=None, chat=None):
-    """转账按单号去重。返回 [{ts, chat, dir(+1 收 / -1 付), amount, state, tid, memo}]。
-    方向：发起转账的人是付款方，点“收款”的人是收款方（全部历史上两者 100% 一致）。
-    “已收款”那条消息里的 receiver 字段不是收款人，不能用。"""
-    by = {}
-    for r in db.msgs(chat=chat, since=since, until=until, kinds=['transfer']):
-        ex = extra(r)
-        tid = ex.get('tid') or f'id{r["id"]}'
-        t = by.setdefault(tid, {'ts': r['ts'], 'chat': r['chat'], 'amount': ex.get('amount'), 'tid': tid,
-                                'subs': set(), 'memo': ex.get('memo') or '', 'pay': 0, 'acc': 0})
-        sub = ex.get('paysub'); group = r['chat'].endswith('@chatroom')
-        t['subs'].add(sub)
-        if sub == '1':
-            t['pay'] = -1 if r['is_me'] else 1 if ex.get('receiver') == db.me or not group else 0
-        elif sub in ('3', '8'):
-            t['acc'] = 1 if r['is_me'] else -1 if not group else 0
-    out = []
-    for t in by.values():
-        pay, acc = t.pop('pay'), t.pop('acc')
-        t['dir'] = pay or acc
-        if not t['dir']:
-            continue   # 群里别人之间的转账，跟我无关
-        s = t.pop('subs')
-        t['state'] = '已退还' if '4' in s else '已收款' if s & {'3', '8'} else '待收款'
-        out.append(t)
-    return sorted(out, key=lambda t: t['ts'])
 
 
 def cmd_pay(db, a):
+    from . import pay
     since, until = _range(a, f'{a.days}d')
-    chat = db.chat(a.who) if a.who else None
-    ts = transfers(db, since, until, chat)
-    if a.amount is not None:
-        ts = [t for t in ts if t['amount'] is not None and abs(t['amount'] - a.amount) < 0.005]
-    if a.json:
-        print(json.dumps([dict(t, chat_name=db.display(t['chat']), time=timeutil.fmt(t['ts'], '%Y-%m-%d %H:%M:%S'))
-                          for t in ts], ensure_ascii=False)); return
-    out = _out(a)
-    out(f'转账 {timeutil.fmt(since)} 起：{len(ts)} 笔（按单号去重；← 收 → 付；没写状态的都已收款）')
+    pay.show(db, a, since, until, _out(a))
 
-    def item(t, day):
-        s = ('←' if t['dir'] > 0 else '→') + f"{t['amount'] or 0:g} {timeutil.fmt(t['ts'], '%H:%M' if day else '%m-%d %H:%M')}"
-        s += '' if t['state'] == '已收款' else ' ' + t['state']
-        s += f" 尾{t['tid'][-8:]}" if a.ids else ''
-        return s + (f" 备注:{t['memo']}" if t['memo'] else '')
 
-    if a.list:   # 逐笔时间线
-        for t in ts:
-            out(f"{db.display(t['chat'])} {item(t, False)}")
-    by = {}
-    for t in ts:
-        by.setdefault(t['chat'], []).append(t)
-    net = {c: sum((t['amount'] or 0) * t['dir'] for t in g if t['state'] != '已退还') for c, g in by.items()}
-    if not a.list:   # 默认：每个会话一行，按净额排
-        for c in sorted(by, key=lambda c: -net[c]):
-            g = by[c]; prev = None; parts = []
-            for t in g:
-                d = timeutil.fmt(t['ts'], '%m-%d')
-                parts.append(item(t, d == prev)); prev = d
-            out(f"{db.display(c)} {net[c]:+g}：" + ' '.join(parts))
-    if net:
-        inc = sum(v for v in net.values() if v > 0); exp = sum(v for v in net.values() if v < 0)
-        out(f'合计 收{inc:g} 付{-exp:g} 净{inc + exp:+g}')
-    rp = [] if a.amount is not None else db.msgs(chat=chat, since=since, until=until, kinds=['redpacket'])
-    if rp:
-        mine = sum(1 for r in rp if r['is_me'])
-        out(f'— 红包 {len(rp)} 个（我发 {mine}，收到 {len(rp) - mine}；微信不在本地存红包金额）')
-    out.done('缩短 --days 或加 --who')
+def cmd_spend(db, a):
+    from . import spend
+    since, until = _range(a, f'{a.days}d')
+    spend.show(db, a, since, until, _out(a))
 
 
 # ---------- 事件 / 撤回 ----------
 def cmd_events(db, a):
     since, until = _range(a, f'{a.days}d')
+    if a.kind == 'recall':
+        return cmd_recalls(db, a)
     kinds = a.kind.split(',') if a.kind else list(EVENT_KINDS)
     rows = db.msgs(since=since, until=until, kinds=kinds)
     rec = []
@@ -457,6 +384,9 @@ def cmd_stats(db, a):
 
 # ---------- 导出 ----------
 def cmd_export(db, a):
+    import csv
+    import html
+    import io
     chat = db.chat(a.who)
     since, until = _range(a, None)
     rows = db.msgs(chat=chat, since=since, until=until)
@@ -513,9 +443,16 @@ def cmd_media(db, a):
 
 # ---------- 朋友圈 / 收藏 ----------
 def cmd_sns(db, a):
+    if a.download or a.backfill:
+        return cmd_sns_media(db, a)
     since, until = _range(a, None)
     w, args = ['1=1'], []
-    if a.who:
+    tid = a.tid
+    if tid is None and a.who and a.who.startswith('tid:'):
+        tid = int(a.who[4:])
+    if tid is not None:
+        w.append('tid=?'); args.append(tid)
+    elif a.who:
         u = db.me if a.who in ('我', 'me') else (db.resolve(a.who) or [a.who])[0]
         w.append('user=?'); args.append(u)
     if since:
@@ -555,97 +492,9 @@ def cmd_sns(db, a):
 
 
 def cmd_sns_media(db, a):
-    """下载朋友圈图片/视频到本地并解密。密钥全自动（都在动态 XML 里）。"""
     from . import snsmedia
-    acct = db.acct
-    cfg = config.load()
-    use_wx_ua = a.wx_ua or bool(cfg.get('sns_video_ua'))
-    max_mb = cfg.get('sns_media_max_mb')
-    if getattr(a, 'backfill', False):
-        import time
-        since, until = _range(a, None)
-        w, args = ['media>0'], []
-        if since:
-            w.append('ts>=?'); args.append(since)
-        if until:
-            w.append('ts<?'); args.append(until)
-        try:
-            rows = db.c.execute(f'select * from sns where {" and ".join(w)} order by ts asc', args).fetchall()
-        except sqlite3.Error:
-            print('还没有朋友圈数据（后台同步一次后就有）'); return
-        import collections
-        ok = exp = fail = 0
-        why = collections.Counter()
-        print(f'回填 {len(rows)} 条动态（图片+视频，限速），跑完打印结果…', flush=True)
-        for r in rows:
-            tid = r['tid']
-            for it in snsmedia.media_for_tid(db.c, acct.mirror, tid):
-                jobs = ['video' if it.get('type') == 6 else 'image']
-                if it.get('live_url'):
-                    jobs.append('video')   # LivePhoto 附带的小视频
-                for k in jobs:
-                    p, note = snsmedia.fetch_item(acct, tid, it, kind=k, thumb=False,
-                                                  force=a.force, use_wx_ua=use_wx_ua, max_mb=max_mb)
-                    if p:
-                        ok += 1
-                    elif note == '[已过期 404]':
-                        exp += 1
-                    else:
-                        fail += 1; why[note] += 1
-                    time.sleep(0.5)
-        print(f'回填完成：{len(rows)} 条动态；成功 {ok}，过期 404 {exp}，失败 {fail}。')
-        for k, v in why.most_common():
-            print(f'  失败原因 {k}：{v}')
-        return
-    kinds = [k.strip() for k in a.kind.split(',') if k.strip()] or ['image']
-    tid = a.tid
-    who = a.who
-    if tid is None and who and who.startswith('tid:'):
-        tid = int(who[4:]); who = None
-    if tid is not None:
-        rows = db.c.execute('select * from sns where tid=?', (tid,)).fetchall()
-        if not rows:
-            rows = [{'tid': tid, 'user': '', 'ts': 0, 'text': '', 'media': None}]
-    else:
-        w, args = ['media>0'], []
-        if who:
-            u = db.me if who in ('我', 'me') else (db.resolve(who) or [who])[0]
-            w.append('user=?'); args.append(u)
-        since, until = _range(a, None)
-        if since:
-            w.append('ts>=?'); args.append(since)
-        if until:
-            w.append('ts<?'); args.append(until)
-        try:
-            rows = db.c.execute(f'select * from sns where {" and ".join(w)} order by ts desc limit ?',
-                                args + [a.n]).fetchall()
-        except sqlite3.Error:
-            print('还没有朋友圈数据（后台同步一次后就有）'); return
-    result = []
-    for r in rows:
-        tid = r['tid']
-        items = snsmedia.media_for_tid(db.c, acct.mirror, tid)
-        who_name = db.display(r['user']) if r['user'] else ''
-        head = f'{timeutil.fmt(r["ts"]) if r["ts"] else ""} {who_name}：{(r["text"] or "")[:30].replace(chr(10), " ")}'.strip()
-        post = {'tid': tid, 'head': head, 'files': []}
-        for k in kinds:
-            for it in items:
-                p, note = snsmedia.fetch_item(acct, tid, it, kind=k, thumb=a.thumb,
-                                              force=a.force, use_wx_ua=use_wx_ua,
-                                              max_mb=cfg.get('sns_media_max_mb'))
-                if p is None and note in ('[不是视频]', '[这是视频，用 --kind video]'):
-                    continue
-                post['files'].append({'i': it['i'], 'kind': k, 'path': p, 'note': note})
-        result.append(post)
-    if a.json:
-        print(json.dumps(result, ensure_ascii=False, indent=1)); return
-    for post in result:
-        print(post['head'] + f'  (tid:{post["tid"]})')
-        if not post['files']:
-            print('  （没有可取的媒体）')
-        for f in post['files']:
-            print(f'  [{f["kind"]} {f["i"]}] ' + (f['path'] or f['note']))
-    print('图片可直接用 Read 工具看；视频是 mp4。过期链接显示 [已过期 404]。')
+    since, until = _range(a, None)
+    snsmedia.show(db, a, since, until)
 
 
 def cmd_fav(db, a):
@@ -678,158 +527,11 @@ def cmd_sql(db, a):
 
 
 # ---------- 运维 ----------
-def cmd_status(_db, a):
-    from . import daemon, voice
-    acct = config.account()
-    st = daemon.read_status()
-    run = daemon.is_running()
-    hb = st.get('heartbeat', 0)
-    print(f'账号：{acct.name}')
-    print(f'后台同步：{"运行中" if run else "没运行"}' + (f'（pid {st.get("pid")}，心跳 {int(time.time() - hb)} 秒前，'
-          f'上轮 {st.get("took")}s，累计 {st.get("cycles")} 轮）' if run and hb else '') +
-          (f'；最近错误：{st["error"]}' if st.get('error') else ''))
-    if os.path.exists(acct.archive):
-        c = archive.connect(acct)
-        n, last = c.execute('select count(*), max(ts) from msgs').fetchone()
-        rec = c.execute('select count(*) from msgs where recalled_at is not null and kind != "recall"').fetchone()[0]
-        print(f'档案库：{n} 条消息，最新 {timeutil.fmt(last) if last else "-"}；已保存撤回原文 {rec} 条；'
-              f'大小 {os.path.getsize(acct.archive) >> 20}MB')
-        print(f'语音：待转 {voice.pending(c)} 条' + ('' if voice.model_dir() else '（没有语音模型）'))
-    else:
-        print('档案库：还没建（wx sync）')
-    print('密钥：' + ('已保存' if keys.load(acct).get('db') else '没有（wx key）') +
-          '；图片密钥：' + ('有' if keys.load(acct).get('img_aes') else '没有（V2 图片解不开，wx key --image）'))
 
 
-def cmd_doctor(_db, a):
-    from . import daemon, media, voice
-    ok = True
-
-    def chk(name, good, hint=''):
-        nonlocal ok
-        ok &= bool(good)
-        print(f'{"✓" if good else "✗"} {name}' + ('' if good else f' —— {hint}'))
-    for mod in ('Crypto', 'zstandard', 'pilk', 'sherpa_onnx'):
-        try:
-            __import__(mod); chk(f'依赖 {mod}', True)
-        except ImportError:
-            chk(f'依赖 {mod}', False, '重新运行安装脚本')
-    try:
-        acct = config.account(); chk(f'微信账号 {acct.name}', True)
-    except SystemExit as e:
-        chk('微信账号', False, str(e)); return
-    try:
-        keys.db_key(acct); chk('数据库密钥', True)
-    except SystemExit as e:
-        chk('数据库密钥', False, str(e))
-    chk('图片密钥', keys.load(acct).get('img_aes'), 'wx key --image')
-    chk('ffmpeg（部分图片需要）', media.ffmpeg(), '装 ffmpeg 或 wx config ffmpeg <路径>')
-    chk('语音模型', voice.model_dir(), '运行安装脚本下载')
-    chk('后台同步在运行', daemon.is_running(), 'wx daemon start；开机自启：wx daemon install')
-    if sys.platform == 'win32':
-        import subprocess
-        r = subprocess.run(['schtasks', '/query', '/tn', daemon.TASK], capture_output=True)
-        chk('开机自启计划任务', r.returncode == 0, 'wx daemon install')
-    from . import SIGN, CONTACT
-    print('全部正常' if ok else f'有问题，按提示处理；搞不定就把这段截图发给维护者（{CONTACT}）')
-    print(SIGN)
-
-
-def cmd_sync(_db, a):
-    from . import daemon, ingest, mirror
-    acct = config.account()
-    if daemon.is_running() and not a.reparse:
-        hb = daemon.read_status().get('last_cycle', 0)
-        t0 = time.time()
-        while time.time() - t0 < 25:
-            if daemon.read_status().get('last_cycle', 0) > max(hb, t0 - 1):
-                break
-            time.sleep(0.5)
-        print('后台同步在运行，已是最新（上一轮 ' + timeutil.fmt(daemon.read_status().get('last_cycle', 0), '%H:%M:%S') + '）')
-        return
-    lk = daemon.Lock(daemon.lock_path())
-    if not lk.acquire():
-        raise SystemExit('!! 后台程序正在运行，--reparse 前先 wx daemon stop')
-    t = time.time()
-    changed = mirror.Mirror(acct, keys.db_key(acct)).update_all()
-    ing = ingest.Ingest(acct)
-    res = ing.reparse() if a.reparse else ing.run(changed)
-    new = sum(v[0] for k, v in res.items() if k.startswith('message_'))
-    print(f'同步完成：新消息 {new} 条，用时 {time.time() - t:.1f}s' + ('（已按新规则重新整理全部消息）' if a.reparse else ''))
-
-
-def cmd_daemon(_db, a):
-    from . import daemon
-    if a.action == 'run':
-        daemon.Daemon().run()
-    elif a.action == 'start':
-        if daemon.is_running():
-            print('已经在运行'); return
-        import subprocess
-        exe = sys.executable
-        w = os.path.join(os.path.dirname(exe), 'pythonw.exe')
-        subprocess.Popen([w if os.path.exists(w) else exe, daemon._entry(), 'daemon', 'run'],
-                         cwd=os.path.dirname(daemon._entry()), creationflags=0x00000008 | 0x00000200 if sys.platform == 'win32' else 0,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-        for _ in range(20):
-            time.sleep(0.5)
-            if daemon.is_running():
-                print('已启动'); return
-        print('!! 没启动起来，看日志 ' + os.path.join(config.log_dir(), 'daemon.log'))
-    elif a.action == 'stop':
-        pid = daemon.stop(); print(f'已停止 pid {pid}' if pid else '本来就没运行')
-    elif a.action == 'install':
-        daemon.install_task(); print(f'已设置开机自启（计划任务 {daemon.TASK}，每 5 分钟检查一次，挂了自动拉起），并已启动')
-    elif a.action == 'uninstall':
-        daemon.uninstall_task(); print('已取消开机自启（后台程序本身用 wx daemon stop 停）')
-    else:
-        cmd_status(None, a)
-
-
-def cmd_key(_db, a):
-    from . import keygrab
-    if a.image:
-        keygrab.image_key_interactive(config.account()); return
-    try:
-        acct = config.account()
-    except SystemExit:
-        acct = None   # 还没登录过微信：capture 会把微信拉起来，等你扫码登录
-    ok = keygrab.db_key_interactive(
-        acct, supplied=a.set,
-        timeout=getattr(a, 'timeout', None) or 180,
-        force=getattr(a, 'force', False),
-        relaunch=getattr(a, 'relaunch', False),
-        launch=not getattr(a, 'no_launch', False))
-    if not ok:
-        raise SystemExit(1)
-
-
-def cmd_config(_db, a):
-    cfg = config.load()
-    if a.k is None:
-        for k, v in cfg.items():
-            print(f'{k} = {v}')
-        return
-    if a.k not in config.DEFAULTS:
-        raise SystemExit(f'!! 没有配置项 {a.k}，可选：' + '、'.join(config.DEFAULTS))
-    v = a.v
-    if isinstance(config.DEFAULTS[a.k], bool) and v is not None:
-        v = str(v).strip().lower() in ('1', 'true', 'yes', 'on', '是', '开')
-    elif isinstance(config.DEFAULTS[a.k], int) and v is not None:
-        v = int(v)
-    cfg[a.k] = v if v not in ('none', 'None', '') else None
-    config.save(cfg); print(f'{a.k} = {cfg[a.k]}')
-
-
-def cmd_voice(db, a):
-    from . import voice
-    c = db.c
-    st = dict(c.execute('select state, count(*) from voices group by state').fetchall())
-    print(f'语音：已转 {st.get(1, 0)}，待转 {st.get(0, 0)}，本地没有数据 {st.get(2, 0)}' +
-          ('' if voice.model_dir() else '；没有语音模型'))
-    if a.run:
-        acct = config.account()
-        print(f'转写了 {voice.work(acct, budget=a.run)} 条')
+def _management(db, a):
+    from . import management
+    getattr(management, 'cmd_' + a.cmd)(db, a)
 
 
 # ---------- 参数 ----------
@@ -845,7 +547,10 @@ def build():
     sub = p.add_subparsers(dest='cmd', metavar='命令')
 
     def add(name, fn, help_, aliases=(), maxc=True):
-        s = sub.add_parser(name, help=help_, aliases=list(aliases))
+        kw = {'help': help_} if help_ is not None else {}
+        s = sub.add_parser(name, aliases=list(aliases), **kw)
+        if help_ is not None and aliases:
+            sub._choices_actions[-1].metavar = name  # 根帮助不展示兼容别名
         s.set_defaults(fn=fn)
         if maxc:
             s.add_argument('--max', type=int, default=config.load()['max_chars'], help='输出上限（字）')
@@ -858,17 +563,20 @@ def build():
     s = add('new', cmd_new, '上次看过之后的新消息（私聊全文，群只给条数和 @我）')
     s.add_argument('--since', help='从这个时间算，不用上次的位置'); s.add_argument('--groups', action='store_true', help='群消息也全文')
     s.add_argument('--peek', action='store_true', help='只看不记位置')
-    s = add('since', cmd_since, '某时间之后的私聊新消息（旧命令）')
+    s = add('since', cmd_since, None)
     s.add_argument('when'); s.add_argument('--groups', action='store_true')
     s = add('inbox', cmd_inbox, '会话列表（像微信首页）'); s.add_argument('-n', type=int, help='最多几个，默认 30')
     s.add_argument('--unread', action='store_true', help='只看有未读的'); s.add_argument('--since', help='只看这之后有消息的会话，如 24h')
     s = add('find', cmd_find, '找人/群：备注、昵称、微信号、wxid'); s.add_argument('q'); s.add_argument('-n', type=int, default=15)
+    s = add('alias', cmd_alias, '列出、设置或删除账号级找人别名', maxc=False)
+    s.add_argument('name', nargs='?', help='别名'); s.add_argument('target', nargs='?', help='目标备注、昵称或 wxid'); s.add_argument('--rm', metavar='别名', help='删除别名')
     s = add('read', cmd_read, '看一个会话', aliases=['msgs'])
     s.add_argument('who', help='名字或 wxid；逗号分隔可一次看多个'); s.add_argument('n', nargs='?', type=int, default=50, help='条数，默认 50'); rng(s)
     s.add_argument('--around', help='某时间点前后各 n/2 条'); s.add_argument('--kind', help='只看某类：image,file,transfer…')
     s.add_argument('--all', action='store_true', help='配合 --since：时间段内全部'); s.add_argument('--json', action='store_true')
     s = add('search', cmd_search, '全文搜索（多个词空格分开都要包含；re:开头是正则）', aliases=['grep'])
     s.add_argument('q'); s.add_argument('days', nargs='?', type=int, default=30, help='最近多少天，默认 30'); rng(s)
+    s.add_argument('--no-img', action='store_true', help='不搜索图片识别文字')
     s.add_argument('--days', dest='days_opt', type=int, help='同上')
     s.add_argument('--in', dest='within', help='只在某会话里搜（逗号分隔可多个）'); s.add_argument('--from', dest='sender', help='只看某人发的（我 = 自己）')
     s.add_argument('--ctx', type=int, default=2, metavar='N', help='每条命中前后各带 N 条上下文，默认 2（--ctx 0 只看命中行；相邻自动合并，» 标命中行）')
@@ -881,9 +589,15 @@ def build():
     s.add_argument('--list', action='store_true', help='逐笔按时间列出（默认按会话归并）')
     s.add_argument('--ids', action='store_true', help='显示单号尾号（和微信账单对单号时用）')
     s.add_argument('--amount', type=float, help='只看这个金额的转账')
+    s = add('spend', cmd_spend, '微信支付付款通知：商户付款/退款逐笔、按天、按类汇总（对照记账日报）', aliases=['bills'])
+    s.add_argument('days', nargs='?', type=int, default=7, help='最近多少天，默认 7'); rng(s)
+    s.add_argument('--by', default='day', choices=['day', 'cat', 'merchant', 'all'], help='按天（默认）/ 按类 / 按商户 / 全部')
+    s.add_argument('--list', action='store_true', help='逐笔列出'); s.add_argument('--cat', help='只看某类（逗号分隔），如 餐饮,网购')
+    s.add_argument('--ids', action='store_true', help='逐笔时带交易单号尾号'); s.add_argument('--json', action='store_true')
     s = add('events', cmd_events, '撤回、加好友、进退群、改群名等事件')
     s.add_argument('days', nargs='?', type=int, default=1); rng(s); s.add_argument('--kind')
-    s = add('recalls', cmd_recalls, '被撤回的消息和原文'); s.add_argument('days', nargs='?', type=int, default=7); rng(s)
+    s.add_argument('--who', help='只看某个会话的撤回'); s.add_argument('--all', action='store_true', help='撤回筛选时也列出未捕获原文的')
+    s = add('recalls', cmd_recalls, None); s.add_argument('days', nargs='?', type=int, default=7); rng(s)
     s.add_argument('--who'); s.add_argument('--all', action='store_true', help='也列出没捕获到原文的')
     s = add('members', cmd_members, '群成员'); s.add_argument('group'); s.add_argument('q', nargs='?')
     s = add('groups', cmd_groups, '某人在哪些群（逗号分隔可查多人）'); s.add_argument('who')
@@ -897,9 +611,17 @@ def build():
     s.add_argument('who', nargs='?'); s.add_argument('-n', type=int, default=5); rng(s)
     s.add_argument('--kind', default='image', help='image / video / file，可逗号组合'); s.add_argument('--id', help='按消息编号取')
     s.add_argument('--out', help='输出目录')
-    s = add('sns', cmd_sns, '朋友圈文字（含点赞评论；别人删了也留着）。图/视频用 sns-media'); s.add_argument('who', nargs='?'); rng(s)
+    s = add('sns', cmd_sns, '朋友圈文字及缓存媒体；--download 下载缺失媒体'); s.add_argument('who', nargs='?'); rng(s)
     s.add_argument('-n', type=int, default=10); s.add_argument('-q', help='关键词')
-    s = add('sns-media', cmd_sns_media, '下载朋友圈图片/视频到本地并自动解密（图直接 Read 看）', aliases=['snsimg'], maxc=False)
+    s.add_argument('--download', action='store_true', help='下载缺失媒体并解密')
+    s.add_argument('--tid', type=int, help='指定一条动态；也可写 tid:<数字>')
+    s.add_argument('--kind', default='image', help='下载类型 image / video，可逗号组合')
+    s.add_argument('--thumb', action='store_true', help='只取缩略图')
+    s.add_argument('--force', action='store_true', help='忽略缓存重新下载')
+    s.add_argument('--wx-ua', dest='wx_ua', action='store_true', help='下载视频时用微信 UA')
+    s.add_argument('--backfill', action='store_true', help='批量回填时间范围内的图片和视频（限速）')
+    s.add_argument('--json', action='store_true')
+    s = add('sns-media', cmd_sns_media, None, aliases=['snsimg'], maxc=False)
     s.add_argument('who', nargs='?', help='名字，或 tid:<数字>（负号 tid 用 tid: 前缀，避免被当成参数）')
     s.add_argument('--tid', type=int, help='指定一条动态的 tid'); rng(s)
     s.add_argument('-n', type=int, default=10, help='最多几条动态，默认 10')
@@ -911,22 +633,17 @@ def build():
     s.add_argument('--json', action='store_true')
     s = add('fav', cmd_fav, '收藏'); s.add_argument('q', nargs='?'); s.add_argument('-n', type=int, default=20)
     s = add('sql', cmd_sql, '直接查档案库（只读 SQL；表结构见 references/internals.md）'); s.add_argument('query')
-    add('status', cmd_status, '运行状态', maxc=False)
-    add('doctor', cmd_doctor, '全面自检', maxc=False)
-    s = add('sync', cmd_sync, '立即同步一次（后台在跑时只等它跑完一轮）', maxc=False)
+    add('status', _management, '运行状态', maxc=False)
+    add('doctor', _management, '全面自检', maxc=False)
+    s = add('sync', _management, '立即同步一次（后台在跑时只等它跑完一轮）', maxc=False)
     s.add_argument('--reparse', action='store_true', help='整理规则更新后重新整理全部消息')
-    s = add('daemon', cmd_daemon, '后台同步：start / stop / install（开机自启）/ uninstall / run', maxc=False)
+    s = add('daemon', _management, '后台同步：start / stop / install（开机自启）/ uninstall / run', maxc=False)
     s.add_argument('action', nargs='?', default='status', choices=['run', 'start', 'stop', 'install', 'uninstall', 'status'])
-    s = add('key', cmd_key, '密钥：检查 / 自动获取（挂钩微信登录捕获）/ 手动给（--set）/ 图片密钥（--image）', maxc=False)
-    s.add_argument('--grab', action='store_true', help='（兼容旧用法）重新获取')
-    s.add_argument('--force', action='store_true', help='即使已有有效密钥也重新捕获一次')
-    s.add_argument('--relaunch', action='store_true', help='先关微信再启动，强制走一次干净的登录捕获')
-    s.add_argument('--no-launch', dest='no_launch', action='store_true', help='不自动启动微信（只挂钩已在运行的）')
-    s.add_argument('--timeout', type=int, help='自动捕获最多等多少秒（默认 180）')
-    s.add_argument('--image', action='store_true', help='图片密钥')
-    s.add_argument('--set', help='直接给出 64 位十六进制数据库密钥（会先验证）')
-    s = add('config', cmd_config, '看/改配置：wx config [项] [值]', maxc=False); s.add_argument('k', nargs='?'); s.add_argument('v', nargs='?')
-    s = add('voice', cmd_voice, '语音转写进度；--run 秒数 立即转一批', maxc=False); s.add_argument('--run', type=float)
+    s = add('key', _management, '验证或导入已有本机密钥文件', maxc=False)
+    s.add_argument('--file', help='明确指定属于当前账号的 DPAPI 或 JSON 密钥文件')
+    s = add('config', _management, '看/改配置：wx config [项] [值]', maxc=False); s.add_argument('k', nargs='?'); s.add_argument('v', nargs='?')
+    s = add('voice', _management, '语音转写进度；--run 秒数 立即转一批', maxc=False); s.add_argument('--run', type=float)
+    s.add_argument('--install', action='store_true', help='下载或补装语音模型；失败就跳过')
     return p
 
 
@@ -937,12 +654,15 @@ def main(argv=None):
         except AttributeError:
             pass
     p = build()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if '-key' in argv:
+        p.error('你是不是想用 wx key？')
     a = p.parse_args(argv)
     if not getattr(a, 'fn', None):
         p.print_help(); return
     if a.account:
         os.environ['WXKIT_ACCOUNT'] = a.account
-    db = None if a.cmd in NO_DB else DB(a.account)
+    db = None if a.cmd in NO_DB or (a.cmd == 'voice' and a.install) else DB(a.account)
     try:
         a.fn(db, a)
     except BrokenPipeError:

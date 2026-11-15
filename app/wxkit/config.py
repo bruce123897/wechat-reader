@@ -1,17 +1,17 @@
 """路径与配置。所有路径都从这里取，别的模块不写死任何路径或账号。
 
-数据目录默认 ~/.wxdb，可用环境变量 WXKIT_HOME 改。结构：
-  ~/.wxdb/config.json           全局配置（选用的账号、同步间隔等）
-  ~/.wxdb/<账号>/mirror/        明文镜像（可随时删，会重建）
-  ~/.wxdb/<账号>/archive.db     档案库（只增不删，删了撤回原文就没了）
-  ~/.wxdb/<账号>/keys.bin       密钥（Windows 下用 DPAPI 加密保存）
-  ~/.wxdb/logs/                 后台日志
+数据目录默认 data/customized，可用环境变量 WXKIT_HOME 改。结构：
+  data/customized/config.json           全局配置（选用的账号、同步间隔等）
+  data/customized/<账号>/mirror/        明文镜像（可随时删，会重建）
+  data/customized/<账号>/archive.db     档案库（只增不删，删了撤回原文就没了）
+  data/customized/<账号>/keys.bin       密钥（Windows 下用 DPAPI 加密保存）
+  data/customized/logs/                 后台日志
 """
 import glob
 import json
 import os
 import re
-import sys
+from . import platform
 
 HOME = os.path.expanduser('~')
 DATA = os.environ.get('WXKIT_HOME') or os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'data', 'customized'))
@@ -24,8 +24,10 @@ DEFAULTS = {
     'interval': 20,         # 后台兜底同步间隔（秒）；有新消息时 3 秒内就会同步
     'max_chars': 6000,      # 单条命令默认输出上限（字）
     'ffmpeg': None,         # ffmpeg 路径；None = 从 PATH 找
-    'sns_prefetch': True,    # 后台自动把新朋友圈图片+视频下载进缓存，防链接过期/删帖；关：wx config sns_prefetch false
+    'extras_autoinstall': False,  # opt-in network downloads of optional components
+    'sns_prefetch': False,    # 后台自动把新朋友圈图片+视频下载进缓存，防链接过期/删帖；关：wx config sns_prefetch false
     'sns_video_ua': True,    # 下载朋友圈视频时用微信客户端 UA（视频 CDN 需要，否则 400）
+    'biz_chats': 'gh_3dfda90e39d6,notifymessage',  # 服务号库里要归档的会话（逗号分隔）：微信支付 + 服务通知（2026-11 前的付款通知在服务通知里）
     'sns_media_max_mb': 200, # 单个媒体大小上限（MB）；超过的视频只存缩略图并记日志，避免撑满硬盘
 }
 
@@ -48,28 +50,11 @@ def save(cfg):
     os.replace(tmp, CFG_FILE)
 
 
-def _roots_from_wechat_config():
-    """微信 4.x 把“文件保存位置”写在 %APPDATA%/Tencent/xwechat/config/*.ini（内容就是一个目录）。"""
-    out = []
-    base = os.path.join(os.environ.get('APPDATA', ''), 'Tencent', 'xwechat', 'config')
-    for ini in glob.glob(os.path.join(base, '*.ini')):
-        try:
-            p = open(ini, encoding='utf-8', errors='ignore').read().strip()
-        except OSError:
-            continue
-        for cand in (os.path.join(p, 'xwechat_files'), p):
-            if os.path.isdir(cand):
-                out.append(cand)
-    return out
-
-
 def wechat_roots():
     cfg = load()
     if cfg.get('wechat_root'):
         return [cfg['wechat_root']]
-    cands = _roots_from_wechat_config()
-    cands += [os.path.join(HOME, 'Documents', 'xwechat_files')]
-    cands += [f'{d}:\\xwechat_files' for d in 'CDEFG'] if sys.platform == 'win32' else []
+    cands = platform.root_candidates()
     seen, out = set(), []
     for c in cands:
         k = os.path.normcase(os.path.abspath(c))
@@ -127,3 +112,12 @@ def account(name=None):
 
 def log_dir():
     d = os.path.join(DATA, 'logs'); os.makedirs(d, exist_ok=True); return d
+
+
+def read_status():
+    """只读心跳；常用查询无需为了读状态加载后台及解密模块。"""
+    try:
+        with open(os.path.join(DATA, 'status.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}

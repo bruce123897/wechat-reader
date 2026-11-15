@@ -11,11 +11,11 @@ import os
 import re
 import struct
 
-from . import crypto
+from . import crypto, keys as keyring
 
 PAGE = crypto.PAGE
 CHUNK = 256  # 每次读 256 页（1MB），内存占用小
-WANT = [('message', re.compile(r'^(message|media)_\d+\.db$')),
+WANT = [('message', re.compile(r'^(message|media|biz_message)_\d+\.db$')),
         ('contact', re.compile(r'^contact\.db$')),
         ('session', re.compile(r'^session\.db$')),
         ('sns', re.compile(r'^sns\.db$')),
@@ -41,7 +41,7 @@ def _write(path, data):
 
 
 class Mirror:
-    def __init__(self, acct, raw_key):
+    def __init__(self, acct, raw_key=None):
         self.acct = acct
         self.raw = raw_key
         os.makedirs(acct.mirror, exist_ok=True)
@@ -85,7 +85,8 @@ class Mirror:
         sig = [s.st_mtime_ns, s.st_size]
         with open(src, 'rb') as f:
             salt = f.read(16)
-        keys = crypto.derive(self.raw, salt)
+        raw = self.raw if self.raw is not None else keyring.db_key(self.acct, src)
+        keys = crypto.derive(raw, salt)
         wrote = False
         if not os.path.exists(dst) or not os.path.exists(dst + '.tags') or st.get('salt') != salt.hex():
             self._full(src, dst, keys); st = {'salt': salt.hex(), 'main': sig, 'wal_salt': None, 'wal_off': 0}

@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS sessions(chat TEXT PRIMARY KEY, unread INT, summary T
   sort_ts INT, hidden INT, draft TEXT, last_sender TEXT);
 CREATE TABLE IF NOT EXISTS voices(svrid INTEGER PRIMARY KEY, chat TEXT, ts INT, txt TEXT, state INT DEFAULT 0);
 CREATE INDEX IF NOT EXISTS voices_state ON voices(state, ts);
+CREATE TABLE IF NOT EXISTS ocrs(
+  msg_id INTEGER PRIMARY KEY, svrid INT, chat TEXT, ts INT, txt TEXT DEFAULT '', state INT DEFAULT 0,
+  attempts INT DEFAULT 0, next_try REAL DEFAULT 0, source TEXT DEFAULT '', chars INT DEFAULT 0,
+  error TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS ocrs_state ON ocrs(state, ts);
+CREATE INDEX IF NOT EXISTS ocrs_svrid ON ocrs(svrid);
 CREATE TABLE IF NOT EXISTS cursors(shard INT, tbl TEXT, max_local INT, PRIMARY KEY(shard, tbl));
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 '''

@@ -18,6 +18,8 @@ import sqlite3
 import time
 import urllib.request
 
+from . import config, timeutil
+
 MASK = (1 << 64) - 1
 VIDEO_LIMIT = 131072          # 视频惯例只加密前 128KB
 VIDEO_HOST_HINT = 'video.qq.com'
@@ -160,7 +162,7 @@ def parse_media(content_xml):
 
 # ---------- 下载 ----------
 # 朋友圈视频 CDN（video.qq.com）会挡掉非微信客户端（返回 400，X-retmsg: sns illegal ua），
-# 必须用微信自己的 User-Agent 才放行。是否开启由开关控制（默认关，由维护者决定）。
+# 必须用微信自己的 User-Agent 才放行。是否开启由开关控制（默认关，交 Jayden 决定）。
 _WX_UA = 'MicroMessenger Client'
 
 
@@ -230,6 +232,8 @@ def _ext(data):
         return 'webp'
     if data[4:8] == b'ftyp':
         return 'mp4'
+    if data[:4] == b'wxgf':
+        return 'wxgf'
     return 'bin'
 
 
@@ -301,6 +305,12 @@ def fetch_item(acct, tid, item, kind='image', thumb=False, force=False, use_wx_u
     out = _decrypt_payload(raw, key, limit)
     ext = _ext(out)
     os.makedirs(d, exist_ok=True)
+    if ext == 'wxgf':         # 微信 HEVC 封装：和聊天图片走同一套（分清透明遮罩和彩色画面）
+        from . import media
+        try:
+            return media.save_wxgf(out, os.path.join(d, idx)), ''
+        except Exception as e:
+            return None, f'[wxgf 转换失败：{e}]'
     path = os.path.join(d, f'{idx}.{ext}')
     with open(path, 'wb') as f:
         f.write(out)
@@ -331,3 +341,94 @@ def media_from_mirror(mirror_dir, tid):
     finally:
         s.close()
     return parse_media(r[0] if r else '')
+
+
+def show(db, a, since, until):
+    """下载朋友圈图片/视频到本地并解密。密钥全自动（都在动态 XML 里）。"""
+    acct = db.acct
+    cfg = config.load()
+    use_wx_ua = a.wx_ua or bool(cfg.get('sns_video_ua'))
+    max_mb = cfg.get('sns_media_max_mb')
+    if getattr(a, 'backfill', False):
+        import time
+        w, args = ['media>0'], []
+        if since:
+            w.append('ts>=?'); args.append(since)
+        if until:
+            w.append('ts<?'); args.append(until)
+        try:
+            rows = db.c.execute(f'select * from sns where {" and ".join(w)} order by ts asc', args).fetchall()
+        except sqlite3.Error:
+            print('还没有朋友圈数据（后台同步一次后就有）'); return
+        import collections
+        ok = exp = fail = 0
+        why = collections.Counter()
+        print(f'回填 {len(rows)} 条动态（图片+视频，限速），跑完打印结果…', flush=True)
+        for r in rows:
+            tid = r['tid']
+            for it in media_for_tid(db.c, acct.mirror, tid):
+                jobs = ['video' if it.get('type') == 6 else 'image']
+                if it.get('live_url'):
+                    jobs.append('video')   # LivePhoto 附带的小视频
+                for k in jobs:
+                    p, note = fetch_item(acct, tid, it, kind=k, thumb=False,
+                                                  force=a.force, use_wx_ua=use_wx_ua, max_mb=max_mb)
+                    if p:
+                        ok += 1
+                    elif note == '[已过期 404]':
+                        exp += 1
+                    else:
+                        fail += 1; why[note] += 1
+                    time.sleep(0.5)
+        print(f'回填完成：{len(rows)} 条动态；成功 {ok}，过期 404 {exp}，失败 {fail}。')
+        for k, v in why.most_common():
+            print(f'  失败原因 {k}：{v}')
+        return
+    kinds = [k.strip() for k in a.kind.split(',') if k.strip()] or ['image']
+    tid = a.tid
+    who = a.who
+    if tid is None and who and who.startswith('tid:'):
+        tid = int(who[4:]); who = None
+    if tid is not None:
+        rows = db.c.execute('select * from sns where tid=?', (tid,)).fetchall()
+        if not rows:
+            rows = [{'tid': tid, 'user': '', 'ts': 0, 'text': '', 'media': None}]
+    else:
+        w, args = ['media>0'], []
+        if who:
+            u = db.me if who in ('我', 'me') else (db.resolve(who) or [who])[0]
+            w.append('user=?'); args.append(u)
+        if since:
+            w.append('ts>=?'); args.append(since)
+        if until:
+            w.append('ts<?'); args.append(until)
+        try:
+            rows = db.c.execute(f'select * from sns where {" and ".join(w)} order by ts desc limit ?',
+                                args + [a.n]).fetchall()
+        except sqlite3.Error:
+            print('还没有朋友圈数据（后台同步一次后就有）'); return
+    result = []
+    for r in rows:
+        tid = r['tid']
+        items = media_for_tid(db.c, acct.mirror, tid)
+        who_name = db.display(r['user']) if r['user'] else ''
+        head = f'{timeutil.fmt(r["ts"]) if r["ts"] else ""} {who_name}：{(r["text"] or "")[:30].replace(chr(10), " ")}'.strip()
+        post = {'tid': tid, 'head': head, 'files': []}
+        for k in kinds:
+            for it in items:
+                p, note = fetch_item(acct, tid, it, kind=k, thumb=a.thumb,
+                                              force=a.force, use_wx_ua=use_wx_ua,
+                                              max_mb=cfg.get('sns_media_max_mb'))
+                if p is None and note in ('[不是视频]', '[这是视频，用 --kind video]'):
+                    continue
+                post['files'].append({'i': it['i'], 'kind': k, 'path': p, 'note': note})
+        result.append(post)
+    if a.json:
+        print(json.dumps(result, ensure_ascii=False, indent=1)); return
+    for post in result:
+        print(post['head'] + f'  (tid:{post["tid"]})')
+        if not post['files']:
+            print('  （没有可取的媒体）')
+        for f in post['files']:
+            print(f'  [{f["kind"]} {f["i"]}] ' + (f['path'] or f['note']))
+    print('图片可直接用 Read 工具看；视频是 mp4。过期链接显示 [已过期 404]。')

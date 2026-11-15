@@ -1,4 +1,81 @@
-WeChat for AI
-Copyright (c) 2026 Jayden（小林），微信 LinlinlinJiaQ
+WeChat for AI 使用许可
 
-本工具由 Jayden（小林） 开发，仅供个人使用。转发、分享请保留作者信息。
+Copyright (c) 2026 Jayden（小林），微信 LinlinlinJiaQ。保留所有权利。
+本软件大部分代码由作者原创，第三方部分见文末。有问题、想要授权，加作者微信：LinlinlinJiaQ。
+
+一、可以做的
+
+1. 个人免费使用。
+2. 把完整安装包私下转给朋友或熟人群。转发时必须保留本文件和作者信息。
+
+二、不可以做的
+
+3. 不得公开发布：不得上传到公开网盘链接、GitHub、论坛、小红书、B站、闲鱼等任何人都能下载的地方，以免给作者和使用者招来投诉和律师函。
+4. 不得出售本软件或其修改版，不得去掉或替换作者信息后发布。
+5. 商业使用默认禁止：用于公司或团队经营，或打包进付费服务、课程、社群，须先联系作者取得书面授权。
+6. 不得用来偷看、窃取他人的聊天记录、转账、朋友圈等数据，只能读取你本人登录的微信账号。
+
+三、免责
+
+7. 本软件按原样提供，不作任何担保。按微信用户协议，用第三方工具读取客户端数据属于违规，存在被判违规、强制下线等风险（见 README）。使用本软件造成的账号异常、数据丢失、纠纷或其他后果，由使用者自行承担。
+
+四、第三方组件
+
+Windows 取钥匙组件 wxkit/bin/wx_key.dll 的挂钩核心沿用 py_wx_key 项目的源码（该项目参考了 wx_key 项目），由作者编译。其中静态链接了以下开源库，按其许可附上版权声明：
+
+--------------------------------------------------------------------------
+MinHook - The Minimalistic API Hooking Library for x64/x86
+Copyright (C) 2009-2017 Tsuda Kageyu.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------
+Xbyak - JIT assembler for x86(IA32)/x64 by C++
+https://github.com/herumi/xbyak
+Copyright (c) 2007 MITSUNARI Shigeo
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+Neither the name of the copyright owner nor the names of its contributors may
+be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

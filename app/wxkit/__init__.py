@@ -17,11 +17,12 @@
   daemon    后台常驻循环
   cli       wx 命令入口
 """
-__version__ = '2.3.0'
-__author__ = 'Bruce'
+__version__ = '3.0.0'
+__author__ = 'Jayden（小林）'
 
-NAME = 'WeChat for AI'
-CONTACT = '微信 bruce_jaychou'
-SIGN = f'{NAME} v{__version__} · 维护者 {__author__} · {CONTACT}'
+NAME = 'Wechat Reader'
+CONTACT = '微信 LinlinlinJiaQ'
+__maintainer__ = 'Bruce'
+SIGN = f'{NAME} v{__version__} · 原作者 {__author__} · 本项目维护者 {__maintainer__}'
 PITCH = '装不上、用不了、想要新功能，或者想聊聊怎么让 AI 帮你处理微信和生意，都可以加我'
 

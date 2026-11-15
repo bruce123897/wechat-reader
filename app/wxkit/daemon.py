@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import archive, config, ingest, keys, mirror, voice
+from . import archive, config, extras, ingest, keys, mirror, ocr, platform, voice
 
 POLL = 3
 STUCK = 900   # 连续这么久没成功同步就自杀重启
@@ -43,12 +43,7 @@ class Lock:
     def acquire(self):
         self.f = open(self.path, 'a+')
         try:
-            if sys.platform == 'win32':
-                import msvcrt
-                self.f.seek(0); msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            platform.lock_file(self.f)
             return True
         except OSError:
             self.f.close(); self.f = None
@@ -64,10 +59,7 @@ def status_path():
 
 
 def read_status():
-    try:
-        return json.load(open(status_path(), encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
+    return config.read_status()
 
 
 def is_running():
@@ -79,11 +71,7 @@ def is_running():
 
 
 def _below_normal():
-    if sys.platform == 'win32':
-        import ctypes
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
-    else:
-        os.nice(5)
+    platform.set_below_normal()
 
 
 def _sig(acct):
@@ -98,18 +86,57 @@ def _sig(acct):
     return out
 
 
+def _prefetch_jobs(c, acct, snsmedia, now, failures):
+    """最近 14 天缺缓存的媒体；已缓存的帖子不占每轮 50 帖/10 媒体额度。"""
+    rows = c.execute('select tid, ts, media_json from sns where ts>=? and media>0 and gone=0 '
+                     'order by ts desc, tid desc', (now - 14 * 86400,))
+    jobs, posts = [], 0
+    for tid, ts, mj in rows:
+        try:
+            items = json.loads(mj) if mj else snsmedia.media_from_mirror(acct.mirror, tid)
+        except (ValueError, TypeError):
+            items = []
+        d = snsmedia.cache_dir(acct, tid)
+        cached = {f.rsplit('.', 1)[0] for f in os.listdir(d)
+                  if not f.endswith('.tmp') and os.path.isfile(os.path.join(d, f))
+                  and os.path.getsize(os.path.join(d, f)) > 0} if os.path.isdir(d) else set()
+        pending = []
+        for it in items:
+            kind = 'video' if it.get('type') == 6 else 'image'
+            kinds = [kind] + (['video'] if kind == 'image' and it.get('live_url') else [])
+            for kind in kinds:
+                idx = str(it['i']) if kind == 'image' else f"{it['i']}_video" if it.get('type') == 6 else f"{it['i']}_live"
+                markers = {idx, f"{it['i']}_thumb"} if it.get('type') == 6 else {idx}
+                key = f'{tid}:{idx}'
+                if markers & cached or failures.get(key, {}).get('count', 0) >= 3:
+                    continue
+                pending.append((tid, ts, it, kind, key))
+        if pending:
+            posts += 1
+            jobs.extend(pending[:10 - len(jobs)])
+        if len(jobs) >= 10 or posts >= 50:
+            break
+    return jobs
+
+
 class Daemon:
     def __init__(self):
         self.log = _log()
         self.acct = None
         self.voice_proc = None
+        self.ocr_proc = None
+        self._ocr_after = 0
+        self.extras_proc = None
+        self._extras_after = 0
+        self._malformed_count = 0
+        self._pending_changed = set()
         self.stat = {'pid': os.getpid(), 'started': int(time.time()), 'cycles': 0, 'errors': 0}
 
     def _setup(self):
         acct = config.account()
         if not self.acct or acct.path != self.acct.path:
             self.acct = acct
-            self.mirror = mirror.Mirror(acct, keys.db_key(acct))
+            self.mirror = mirror.Mirror(acct)
             self.ingest = ingest.Ingest(acct)
             self.stat['account'] = acct.name
             self.log.info('账号 %s', acct.name)
@@ -117,9 +144,11 @@ class Daemon:
     def cycle(self):
         t = time.time()
         changed = self.mirror.update_all()
-        res = self.ingest.run(changed)
-        new = sum(v[0] for k, v in res.items() if k.startswith('message_'))
-        rec = sum(v[1] for k, v in res.items() if k.startswith('message_'))
+        self._pending_changed.update(changed)
+        res = self.ingest.run(self._pending_changed)
+        self._pending_changed.clear()
+        new = sum(v[0] for k, v in res.items() if k.startswith(('message_', 'biz_message_')))
+        rec = sum(v[1] for k, v in res.items() if k.startswith(('message_', 'biz_message_')))
         took = round(time.time() - t, 2)
         self.stat.update(cycles=self.stat['cycles'] + 1, last_cycle=int(time.time()), took=took)
         if new or rec:
@@ -132,14 +161,43 @@ class Daemon:
             return
         self.voice_proc = None
         if voice.pending(self.ingest.c) and voice.model_dir():
-            exe = sys.executable
-            if sys.platform == 'win32' and exe.lower().endswith('python.exe'):
-                w = exe[:-10] + 'pythonw.exe'
-                exe = w if os.path.exists(w) else exe
+            exe = platform.voice_python(sys.executable)
             with open(os.path.join(config.log_dir(), 'voice.log'), 'a') as log:   # 子进程继承句柄，这边用完就关
                 self.voice_proc = subprocess.Popen(
                     [exe, '-m', 'wxkit.voice', str(VOICE_BUDGET)], cwd=os.path.dirname(os.path.dirname(__file__)),
-                    stdout=subprocess.DEVNULL, stderr=log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    stdout=subprocess.DEVNULL, stderr=log, **platform.background_options())
+
+    def _ocr(self):
+        """按需启动空闲优先级识别子进程，不在同步循环加载 OCR 引擎。"""
+        if not getattr(self, 'ingest', None):
+            return
+        if self.ocr_proc and self.ocr_proc.poll() is None:
+            return
+        self.ocr_proc = None
+        if time.time() < self._ocr_after:
+            return
+        self._ocr_after = time.time() + 60
+        if ocr.pending(self.ingest.c):
+            with open(os.path.join(config.log_dir(), 'ocr.log'), 'a', encoding='utf-8') as log:
+                self.ocr_proc = subprocess.Popen(
+                    [sys.executable, '-B', '-m', 'wxkit.ocr', str(ocr.BUDGET)],
+                    cwd=os.path.dirname(os.path.dirname(__file__)),
+                    stdout=subprocess.DEVNULL, stderr=log, **platform.background_options())
+
+    def _extras(self):
+        """缺语音模型或图片转换组件时开子进程下载；不论成败，RETRY 秒内不再试。"""
+        if self.extras_proc and self.extras_proc.poll() is None:
+            return
+        self.extras_proc = None
+        if time.time() < self._extras_after:
+            return
+        self._extras_after = time.time() + extras.RETRY
+        if extras.missing():
+            with open(os.path.join(config.log_dir(), 'extras.log'), 'a', encoding='utf-8') as log:
+                self.extras_proc = subprocess.Popen(
+                    [sys.executable, '-B', '-m', 'wxkit.extras'],
+                    cwd=os.path.dirname(os.path.dirname(__file__)),
+                    stdout=log, stderr=log, **platform.background_options())
 
     def _write_status(self):
         self.stat['heartbeat'] = int(time.time())
@@ -147,6 +205,22 @@ class Daemon:
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(self.stat, f, ensure_ascii=False)
         os.replace(tmp, status_path())
+
+    def _cycle_error(self, error):
+        """前两轮 malformed 只警告，第三轮才重建；返回是否为临时错误。"""
+        if 'malformed' in str(error).lower():
+            self._malformed_count += 1
+            self.log.warning('一轮暂时 malformed（连续 %d/3）：%s', self._malformed_count, error)
+            if self._malformed_count < 3:
+                return True
+            if self.acct:
+                self._reset_mirror()
+        self._malformed_count = 0
+        self.stat['errors'] += 1
+        self.stat['error'] = repr(error)[:300]
+        self.log.exception('一轮失败')
+        self.acct = None
+        return False
 
     def run(self):
         lk = Lock(lock_path())
@@ -162,16 +236,17 @@ class Daemon:
                 if sig != last_sig or time.time() - last_full > config.load()['interval']:
                     self.cycle(); last_sig = sig; last_full = time.time()
                     self._voice()
+                    self._ocr()
                 self._prefetch()
+                if config.load().get("extras_autoinstall"):
+                    self._extras()
                 fails = 0
+                self._malformed_count = 0
             except SystemExit as e:   # 没有密钥等：记下来，过一会再试
+                self._malformed_count = 0
                 self.stat['error'] = str(e); self.log.error('%s', e); fails += 1
             except Exception as e:
-                self.stat['errors'] += 1; self.stat['error'] = repr(e)[:300]
-                self.log.exception('一轮失败'); fails += 1
-                if 'malformed' in str(e) and self.acct:   # 镜像库坏了：丢掉进度，下一轮整库重新解密
-                    self._reset_mirror()
-                self.acct = None   # 下一轮重新初始化
+                fails = 0 if self._cycle_error(e) else fails + 1
             try:
                 self._write_status()
             except OSError:
@@ -204,52 +279,43 @@ class Daemon:
 
     def _prefetch_batch(self, snsmedia, sqlite3):
         acct = self.acct
-        cur_file = os.path.join(acct.home, 'sns_prefetch.json')
+        state_file = os.path.join(acct.home, 'sns_prefetch.json')
         now = int(time.time())
-        floor = now - 7 * 86400
         try:
-            cur = int(json.load(open(cur_file, encoding='utf-8')).get('ts', floor))
-        except (OSError, ValueError, AttributeError):
-            cur = floor
-        since = max(cur, floor)
+            with open(state_file, encoding='utf-8') as f:
+                state = json.load(f)
+            failures = state.get('failures', {})
+            failures = {k: v for k, v in failures.items() if isinstance(v, dict)
+                        and v.get('ts', 0) >= now - 14 * 86400}
+        except (OSError, ValueError, TypeError, AttributeError):
+            failures = {}
         c = sqlite3.connect(f'file:{acct.archive}?mode=ro', uri=True, timeout=30)
         try:
             try:
-                rows = c.execute('select tid, ts, media_json from sns where ts>=? and media>0 and gone=0 '
-                                 'order by ts asc limit 50', (since,)).fetchall()
+                jobs = _prefetch_jobs(c, acct, snsmedia, now, failures)
             except sqlite3.Error:
                 return
         finally:
             c.close()
-        done = 0
-        advance = since
-        for tid, ts, mj in rows:
-            if done >= 10:
-                break
+        cfg = config.load()
+        for tid, ts, it, kind, key in jobs:
             try:
-                items = json.loads(mj) if mj else snsmedia.media_from_mirror(acct.mirror, tid)
-            except (ValueError, TypeError):
-                items = []
-            cfg = config.load()
-            ua = bool(cfg.get('sns_video_ua'))
-            max_mb = cfg.get('sns_media_max_mb')
-            d = snsmedia.cache_dir(acct, tid)
-            cached = set(os.listdir(d)) if os.path.isdir(d) else set()
-            for it in items:
-                kind = 'video' if it.get('type') == 6 else 'image'
-                markers = {str(it['i'])} if kind == 'image' else {f"{it['i']}_video", f"{it['i']}_thumb"}
-                if any(f.rsplit('.', 1)[0] in markers for f in cached):
-                    continue
-                snsmedia.fetch_item(acct, tid, it, kind=kind, use_wx_ua=ua,
-                                    max_mb=max_mb, log=self.log.info)
-                done += 1
-                time.sleep(0.5)
-                if done >= 10:
-                    break
-            advance = max(advance, ts or 0)
+                path, note = snsmedia.fetch_item(acct, tid, it, kind=kind,
+                                                use_wx_ua=bool(cfg.get('sns_video_ua')),
+                                                max_mb=cfg.get('sns_media_max_mb'), log=self.log.info)
+            except Exception as e:
+                path, note = None, type(e).__name__
+            if path:
+                failures.pop(key, None)
+            else:
+                count = failures.get(key, {}).get('count', 0) + 1
+                failures[key] = {'count': count, 'ts': ts}
+                self.log.warning('朋友圈预取失败 tid=%s i=%s 第%d次：%s', tid, it['i'], count, note)
+            time.sleep(0.5)
         try:
-            with open(cur_file, 'w', encoding='utf-8') as f:
-                json.dump({'ts': advance}, f)
+            with open(state_file + '.tmp', 'w', encoding='utf-8') as f:
+                json.dump({'failures': failures}, f)
+            os.replace(state_file + '.tmp', state_file)
         except OSError:
             pass
 
@@ -262,51 +328,23 @@ class Daemon:
         self.log.warning('镜像库损坏，已清掉进度，下一轮整库重建')
 
 
-# ---------- 开机自启（Windows 计划任务） ----------
-TASK = 'wechat-reader-bruce-daemon'
-OLD_TASKS = ('wxkit-daemon',)
-
-
+# ---------- 平台开机自启 ----------
 def _entry():
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'wx.py')
 
 
 def install_task():
-    if sys.platform != 'win32':
-        raise SystemExit('目前只做了 Windows 的开机自启；Mac 以后补（launchd）')
-    exe = sys.executable
-    w = os.path.join(os.path.dirname(exe), 'pythonw.exe')
-    exe = w if os.path.exists(w) else exe
-    ps = f'''
-$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '"{_entry()}" daemon run' -WorkingDirectory '{os.path.dirname(_entry())}'
-$t1 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
-$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Priority 7
-$k = New-ScheduledTask -Action $a -Trigger $t1,$t2 -Settings $s -Description 'WeChat for AI 后台同步：把微信新消息实时整理进本地档案库（只读）。维护者 Bruce，微信 bruce_jaychou'
-$k.Author = 'Bruce'
-Register-ScheduledTask -TaskName '{TASK}' -InputObject $k -Force | Out-Null
-Start-ScheduledTask -TaskName '{TASK}'
-'''
-    for t in OLD_TASKS:   # 旧版本的任务名，换名后删掉
-        ps += f"if (Get-ScheduledTask -TaskName '{t}' -ErrorAction SilentlyContinue) {{ Unregister-ScheduledTask -TaskName '{t}' -Confirm:$false }}\n"
-    r = subprocess.run(['powershell', '-NoProfile', '-Command', ps], capture_output=True, text=True)
-    if r.returncode:
-        raise SystemExit('!! 计划任务创建失败：' + (r.stderr or r.stdout)[-500:])
+    platform.autostart_install(sys.executable, _entry(), os.path.dirname(_entry()))
 
 
 def uninstall_task():
-    subprocess.run(['powershell', '-NoProfile', '-Command',
-                    f"Unregister-ScheduledTask -TaskName '{TASK}' -Confirm:$false"], capture_output=True)
+    platform.autostart_uninstall()
 
 
 def stop():
-    st = read_status()
-    pid = st.get('pid')
+    pid = read_status().get('pid')
     if pid and is_running():
-        if sys.platform == 'win32':
-            subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True)
-        else:
-            os.kill(pid, 15)
+        platform.kill_pid(pid)
         return pid
     return None
 

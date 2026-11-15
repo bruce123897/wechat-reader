@@ -4,6 +4,7 @@ local_type 是 64 位：低 32 位是主类型，高 32 位是子类型（appmsg
   1 文字  3 图片  34 语音  42 名片  43 视频  47 表情  48 位置  50 通话  10000/10002 系统
   49 = 卡片类，子类型：57 引用回复  19 转发的聊天记录  6 文件  5/4/1/3 链接  33/36 小程序
       51 视频号  62 拍一拍  2000 转账  2001 红包  87 群公告  53 接龙  8 表情
+      5 + <template_header> 且来自微信支付（gh_3dfda90e39d6）= 付款/退款/记账日报通知 → paynotice
 新增类型只要在这里加一个分支；kind 的取值见 KINDS。
 """
 import html
@@ -11,7 +12,7 @@ import re
 
 KINDS = ('text image voice video emoji location card call file link quote record miniapp channels '
          'pat transfer redpacket notice solitaire recall friend_added group_join group_leave group_rename '
-         'group_admin group_disband redpacket_open payment system other').split()
+         'group_admin group_disband redpacket_open payment paynotice system other').split()
 
 _S = re.S
 
@@ -114,7 +115,92 @@ def _redpacket(x):
     return 'redpacket', f'[红包] {wish}', {'sendid': sid.group(1) if sid else ''}
 
 
+PAY_GH = 'gh_3dfda90e39d6'   # 「微信支付」服务号
+_MONEY = re.compile(r'[¥￥]\s*([\d,]+(?:\.\d+)?)')
+
+
+def _y(v):
+    return '?' if v is None else f'{v:.2f}'.rstrip('0').rstrip('.')
+
+
+def _money(s):
+    m = _MONEY.search(s or '')
+    return float(m.group(1).replace(',', '')) if m else None
+
+
+def _kv(block):
+    """模板里的一行：<key><word>键</word>…<value><word>值</word> → (键, 值)。"""
+    k = tag(tag(block, 'key'), 'word'); v = tag(tag(block, 'value'), 'word')
+    return k, v
+
+
+def _paynotice(x):
+    """微信支付服务号的模板消息。extra.pay：expense 付款 / refund 退款 / income 收款 / daily 记账日报 / monthly 月报 / other。
+    付款：title「已支付¥11.00」「已扣费¥13.70」，商户 = template_header.display_name，支付方式在 topline。"""
+    title = tag(x, 'title')
+    hdr = tag(x, 'template_header'); det = tag(x, 'template_detail')
+    shop = tag(hdr, 'display_name'); first = tag(hdr, 'first_data')
+    top = _kv(tag(det, 'topline'))
+    lines = dict(_kv(b) for b in re.findall(r'<line>(.*?)</line>', det, _S))
+    tid = re.search(r'trans_id=(\d+)', x)
+    ex = {'pay': 'other', 'title': title}
+    if tid:
+        ex['trans_id'] = tid.group(1)
+    if re.match(r'已(支付|扣费)', title):
+        amt = _money(title) or _money(top[1])
+        method = re.sub(r'^(使用|通过)|支付$', '', top[0] or '')
+        item = lines.get('扣费项目') or lines.get('商品详情') or ''
+        ex.update(pay='expense', dir=-1, amount=amt, merchant=shop, method=method)
+        if item:
+            ex['item'] = item
+        return 'paynotice', f'[微信支付] 付款 ¥{amt:.2f} {shop}' + (f'（{method}）' if method else '') + \
+            (f' {item}' if item else ''), ex
+    if re.search(r'收款(入账|到账)', title):
+        amt = _money(top[1]) or _money(lines.get('收款金额', '')) or _money(title)
+        ex.update(pay='income', dir=1, amount=amt, merchant=lines.get('付款方', '') or shop, method=lines.get('收款账户', '') or top[0])
+        return 'paynotice', f'[微信支付] 收款 +¥{amt or 0:.2f}' + (f" {ex['merchant']}" if ex['merchant'] else ''), ex
+    if '退款' in title:
+        amt = _money(top[1]) or _money(title)
+        why = lines.get('退款原因', '')
+        of = 'redpacket' if '红包' in title else 'transfer' if '转账' in title else 'order'
+        shop = lines.get('商户名称') or shop
+        ex.update(pay='refund', dir=1, amount=amt, refund_of=of, merchant=shop, method=lines.get('退款方式', ''))
+        if lines.get('商品详情'):
+            ex['item'] = lines['商品详情']
+        if why:
+            ex['reason'] = why
+        head = {'redpacket': '红包退回', 'transfer': '转账退回'}.get(of, '退款')
+        return 'paynotice', f'[微信支付] {head} +¥{amt or 0:.2f} ' + (shop or why), ex
+    if '日报' in title or '月报' in title:
+        rep = {}
+        for k, v in lines.items():
+            n = re.search(r'共(\d+)笔', v)
+            if k.endswith('支出'):
+                rep['out'] = _money(v); rep['out_n'] = int(n.group(1)) if n else None
+            elif k.endswith('入账'):
+                rep['in'] = _money(v); rep['in_n'] = int(n.group(1)) if n else None
+            elif k == '本月统计':
+                m = re.findall(r'[¥￥]([\d,.]+)', v)
+                if len(m) >= 2:
+                    rep['month_out'], rep['month_in'] = (float(i.replace(',', '')) for i in m[:2])
+        d = re.match(r'(\d+)月(?:(\d+)日)?', first)
+        if d:
+            rep['month'] = int(d.group(1))
+            if d.group(2):
+                rep['mday'] = int(d.group(2))
+        ex.update(pay='daily' if '日报' in title else 'monthly', **rep)
+        txt = f"[微信支付] {'记账日报' if '日报' in title else '记账月报'} {first}：支出¥{_y(rep.get('out'))}/{rep.get('out_n')}笔" \
+              f" 入账¥{_y(rep.get('in'))}/{rep.get('in_n')}笔"
+        if 'month_out' in rep:
+            txt += f"；本月已支出¥{_y(rep['month_out'])} 已入账¥{_y(rep['month_in'])}"
+        return 'paynotice', txt, ex
+    words = [w for w in re.findall(r'<word>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</word>', det, _S) if w.strip()]
+    return 'paynotice', f'[微信支付] {title} ' + short(first + ' ' + ' '.join(words[:6]), 120), ex
+
+
 def _appmsg(x, sub):
+    if sub == 5 and '<template_header>' in x and (PAY_GH in x or tag(x, 'appname') == '微信支付'):
+        return _paynotice(x)
     if sub == 57:
         return _quote(x)
     if sub == 19:

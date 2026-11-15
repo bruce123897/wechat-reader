@@ -1,49 +1,21 @@
-# WeChat for AI
+# Wechat Reader v3.0.0
 
-**让 AI Agent 直接读电脑上的微信聊天记录。**
+原作者 Jayden（小林），微信 LinlinlinJiaQ。本仓库维护者 Bruce。原版许可见 [LICENSE](LICENSE)，版本变更见 [更新日志](更新日志.md)。
 
-维护者：Bruce ｜ 微信：bruce_jaychou ｜ 版本 2.3.0
+Windows 微信 4.x 本地归档工具。v3.0.0 支持给联系人设置别名、检索本地已识别的图片文字、统计微信支付通知、按需缓存朋友圈媒体。群聊总结面板和跨 Agent Skill 继续使用项目归档。
 
-装不上、用不了、想要新功能，或者想聊聊怎么让 AI 帮你处理微信和生意，都可以加我。转发请保留作者信息。
+## 项目内运行
 
-在本机离线读取你自己的微信电脑版聊天记录，支持文字、语音（自动转文字）、图片、视频、文件。数据全程在你自己电脑上，不联网、不上传。
+从仓库根目录运行安装脚本准备依赖，之后通过项目解释器调用 CLI。
 
-## 安装（一次性，约 5 分钟）
-
-**前提**：电脑版微信 4.x 已安装并登录过。
-
-1. 解压到任意目录
-2. **双击 `安装.bat`**（推荐）。它会自动完成所有步骤，中途不要关窗口；装完窗口会停住给你看结果，不会一闪而过。
-
-   > 不想用 .bat 也可以打开 PowerShell 输入：
-   > ```
-   > powershell -ExecutionPolicy Bypass -File install.ps1
-   > ```
-
-3. 到「密钥」这一步，脚本会自动重启一次微信来获取密钥：已经登录过的会自动重新登录、无需你操作；全新设备请在弹出的微信窗口里扫码登录。
-4. 看到「✅ WeChat for AI 安装完成」就好了。语音模型那一步就算没下成功也不影响文字和图片，可以以后再装。
-
-装好后 `wx` 命令在任何终端里都能用。
-
-## 常用命令
-
-```
-wx new              最近的新消息
-wx read 张三        读某人的聊天记录
-wx find 关键词      搜索聊天记录
-wx doctor           自检（看是否一切正常）
+```powershell
+& 'D:\项目\wechat-reader\app\install.ps1'
+& 'D:\项目\wechat-reader\data\customized\venv\Scripts\python.exe' -B 'D:\项目\wechat-reader\app\wx.py' --version
 ```
 
-## 如果网络不好
+定制版默认运行数据位于项目 `data/customized/`。需要启用定制版同步时，可先用 `wx.py --account ACCOUNT key --file PATH` 导入本人账号的已有 DPAPI 或 JSON 密钥文件，再以同一账号运行 `wx.py --account ACCOUNT sync`。命令均由上面的项目解释器运行。v3 按数据库验证已有密钥，旧版本的单钥匙格式可读取并迁移。同步只写项目归档和镜像。
 
-安装时如果下载卡住，加代理参数：
-```
-powershell -ExecutionPolicy Bypass -File install.ps1 -Proxy http://127.0.0.1:7890
-```
-
-## 作为 AI 技能使用
-
-把本文件夹放到 `~/.claude/skills/wechat-reader/`，Claude Code 会自动加载。AI 可以直接用 `wx` 命令读取和搜索你的聊天记录。
+图片文字识别依赖本机可用的微信 OCR 组件。朋友圈媒体预存和可选组件自动下载默认关闭，可分别通过 `wx config sns_prefetch true` 和 `wx config extras_autoinstall true` 启用。查询命令见 [命令参考](references/commands.md)，Agent 可读取 [SKILL.md](SKILL.md)。
 
 ## 群聊总结面板
 

@@ -139,11 +139,8 @@ def work(acct, limit=None, budget=None):
 
 
 def _low_priority():
-    if sys.platform == 'win32':
-        import ctypes
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x40)  # IDLE
-    else:
-        os.nice(19)
+    from . import platform
+    platform.set_idle()
 
 
 if __name__ == '__main__':
