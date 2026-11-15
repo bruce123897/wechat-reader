@@ -6,8 +6,6 @@
 
 此前独立实现和验收保留在 `src/`、`scripts/`、`tests/`。下方的安装命令与数据规模属于独立实现。v3.0.0 的单独验收见 [定制记录](docs/CUSTOMIZATION.md#v300-更新)。
 
-群聊总结面板可搜索群聊并切换近 1、3、7 天，选中后自动生成或读取已有摘要。也可让你选用的 Agent 直接调用 Skill，完成总结并提交到面板。[启动与使用说明](app/README.md#群聊总结面板)
-
 本地微信聊天记录读取与归档工具，围绕后台同步、消息解析、会话查询和上下文检索构建完整使用流程。
 
 已独立接入本机 Windows 微信 4.x 源数据库，提供 SQLite 归档、后台增量同步、联系人与群、查询、媒体和本地语音任务队列。真实本机验收已入库 215,513 条消息；验收边界见 [ACCEPTANCE](docs/ACCEPTANCE.md)，剩余事项见 [BLOCKED](BLOCKED.md)。
@@ -99,4 +97,3 @@ Python 3.12+，本项目独立虚拟环境；不覆盖全局 `wx` 或已安装 S
 local 脚本会读取已配置的本机数据，输出统计而不输出正文；首次配置且恰好一个账号可解锁时可给 local_acceptance 加 `--setup`。运行前若自有后台正在同步，可先停止本项目 daemon 以避免单实例锁竞争。保留 data/archive.db、data/keys、模型、配置与验收 JSON 以续跑；不用的明文探针见 BLOCKED.md。
 
 仓库内 Skill：[wechat-reader-local](skills/wechat-reader-local/SKILL.md)，直接读取入口即可调用。本次未写入全局技能目录。
-

@@ -11,7 +11,8 @@ import time
 from types import SimpleNamespace
 import unittest
 
-from test_group_summary import APP
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
 from wxkit.archive import SCHEMA, connect
 
 ACCOUNT = "synthetic_account"

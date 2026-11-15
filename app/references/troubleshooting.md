@@ -7,4 +7,3 @@
 - 图片搜索默认包含已完成 OCR 的消息，使用 --no-img 可只查正文。微信 OCR 不可用时通过 wx doctor 检查本机组件。较旧、未下载或缺图片密钥的媒体可能尚无识别结果。关键内容打开原图核对。
 - 语音模型可用 wx voice --install 下载。图片转换可用 wx config ffmpeg PATH 指定本机组件。需要后台补组件时，显式设 wx config extras_autoinstall true。
 - 朋友圈媒体可按动态编号查找本地缓存，需要时通过 wx sns tid:编号 --download 获取缺失媒体。自动预存由 sns_prefetch 控制。
-- 群聊面板兼容定制版和独立版归档。多份定制版归档时请用 --archive 指定。桌面 Agent 的摘要调用方式见项目 SKILL.md。

@@ -8,4 +8,3 @@
 - archive.py 使用 SQLite。msgs 保存消息，names、members 与 sessions 保存联系人和会话，voices 和 ocrs 存转写与识字数据。新增 ocrs 表由写入连接幂等建表。群聊面板的只读查询无需该表。
 - query.py 处理同名联系人、别名、聊天查询和 OCR 搜索。spend.py 统计归档中的微信支付付款、退款与日报通知，pay.py 单独处理转账等消息。
 - media.py 和 snsmedia.py 处理本地附件、转换与朋友圈缓存。OCR 通过 Windows 的微信组件执行。可选下载默认关闭。
-- group_summary.py 兼容定制版 archive.db 和早期独立归档。面板与桌面 Agent 共用任务和摘要缓存，原消息通过选定归档中的 ID 定位。
