@@ -1,6 +1,6 @@
 # Wechat Reader v3.0.0
 
-原作者 Jayden（小林），微信 LinlinlinJiaQ。本仓库维护者 Bruce。原版许可见 [LICENSE](LICENSE)，版本变更见 [更新日志](更新日志.md)。
+定制版作者与维护者是 Bruce，微信 bruce_jaychou。原版作者和版权声明见 [LICENSE](LICENSE)，版本变更见 [更新日志](更新日志.md)。
 
 Windows 微信 4.x 本地归档工具。v3.0.0 支持给联系人设置别名、检索本地已识别的图片文字、统计微信支付通知、按需缓存朋友圈媒体。
 

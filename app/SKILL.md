@@ -2,12 +2,12 @@
 name: wechat-reader
 description: 读本机电脑版微信 4.x 的聊天记录（后台实时同步，防撤回），任何要查微信聊天、新消息、联系人/备注/群成员、转账红包、语音转文字、图片视频文件、朋友圈、收藏的任务都先用它。只读，不能发消息。
 metadata:
-  author: Jayden（小林），微信 LinlinlinJiaQ
+  author: Bruce
   version: 3.0.0
   maintainer: Bruce
 ---
 
-# WeChat for AI
+# Wechat Reader
 
 后台运行时自动同步、保留已捕获的撤回原文。语音和图片文字由已配置的后台组件处理。可选组件自动下载和朋友圈预存由项目配置控制。时间一律北京时间。
 
@@ -42,4 +42,4 @@ metadata:
 
 - 不发消息、不改微信原文件；密钥通过项目内的已有密钥文件导入。查询本身只读档案；别名、配置、下载、同步会写工具数据。
 - 不输出 token、密码、密钥；不删 archive.db（撤回原文只有存档里有）。
-- 工具本身装不上、坏了、`wx doctor` 修不好时，告诉用户联系开发者 Jayden（小林），微信 LinlinlinJiaQ。
+- 安装或自检故障按项目排错说明处理，仍有问题可联系本项目维护者 Bruce，微信 bruce_jaychou。

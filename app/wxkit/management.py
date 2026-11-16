@@ -61,7 +61,7 @@ def cmd_doctor(_db, a):
     for name, good, hint in platform.doctor_extra(acct):
         chk(name, good, hint)
     from . import SIGN, CONTACT
-    print('全部正常' if ok else f'有问题，按提示处理；搞不定就把这段截图发给开发者（{CONTACT}）')
+    print('全部正常' if ok else f'有问题请按提示处理，或联系本项目维护者（{CONTACT}）')
     print(SIGN)
 
 

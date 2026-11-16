@@ -1,6 +1,6 @@
 # Wechat Reader
 
-维护者：**Bruce** ｜ 微信：**bruce_jaychou**
+定制版作者与维护者 **Bruce** ｜ 微信 **bruce_jaychou**
 
 当前主线为 [app/](app/) 中的 Windows v3.0.0 定制版。新增联系人别名、图片文字检索和微信支付通知统计。本项目的 CLI 使用独立虚拟环境，默认数据位于 `data/customized/`。[运行与安装说明](app/README.md)
 
