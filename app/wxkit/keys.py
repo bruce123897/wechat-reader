@@ -11,6 +11,10 @@ from pathlib import PurePosixPath
 from . import crypto, platform
 
 
+class KeyFileValidationError(ValueError):
+    """A safe diagnostic about the contents of an imported key file."""
+
+
 def _read(acct):
     blob = platform.secret_fetch(acct)
     from_file = blob is None
@@ -187,13 +191,15 @@ def import_file(acct, path):
         blob = platform.secret_unprotect(blob)
     data = json.loads(blob)
     if not isinstance(data, dict):
-        raise ValueError('密钥文件须为 JSON 对象')
+        raise KeyFileValidationError('密钥文件须为 JSON 对象。')
     stored = data.get('db')
     values = stored.values() if isinstance(stored, dict) else [stored]
     candidates = list(dict.fromkeys(raw for value in values if (raw := _raw(value))))
+    if not candidates:
+        raise KeyFileValidationError('文件里没有可用格式的聊天数据库密钥。仅有图片密钥无法同步聊天。')
     matches = _matching(acct, candidates)
     if not matches:
-        raise ValueError('所选文件中的密钥未通过当前账号数据库校验')
+        raise KeyFileValidationError('文件中的数据库密钥未通过当前账号校验。')
     save(acct, db=matches, **{key: data[key] for key in ('img_aes', 'img_xor') if key in data})
     return len(matches)
 

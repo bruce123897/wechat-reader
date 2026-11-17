@@ -120,6 +120,8 @@ def cmd_key(_db, a):
     if a.file:
         try:
             matched = keys.import_file(acct, a.file)
+        except keys.KeyFileValidationError as error:
+            raise SystemExit(f'!! 导入失败：{error}') from None
         except (OSError, ValueError, TypeError):
             raise SystemExit('!! 导入失败，请检查密钥文件是否属于当前 Windows 用户和微信账号。') from None
         print(f'已导入并验证 {matched} 个数据库的密钥')

@@ -68,6 +68,17 @@ class UpgradeTests(unittest.TestCase):
         out = json.loads(self.cli("spend", "1", "--json"))
         self.assertEqual([(row["amount"], row["cat"]) for row in out["items"]], [(12.5, "超市日用")])
 
+    def test_image_only_key_file_reports_missing_chat_key(self):
+        key_file = Path(self.tmp.name) / "image-only.json"
+        key_file.write_text(json.dumps({"img_xor": 42}), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(APP / "wx.py"), "key", "--file", str(key_file)],
+            env=self.env, capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("仅有图片密钥无法同步聊天", proc.stderr)
+        self.assertFalse((self.path.parent / "keys.bin").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
