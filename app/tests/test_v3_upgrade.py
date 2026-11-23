@@ -79,6 +79,23 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("仅有图片密钥无法同步聊天", proc.stderr)
         self.assertFalse((self.path.parent / "keys.bin").exists())
 
+    def test_v311_migration_preserves_old_transcripts_and_recalled_messages(self):
+        from wxkit import voice
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DROP TABLE voices')
+            db.execute('CREATE TABLE voices(svrid INTEGER PRIMARY KEY, chat TEXT, ts INT, txt TEXT, state INT DEFAULT 0)')
+            db.execute("INSERT INTO voices VALUES(99,'synthetic',1,'旧转写',1)")
+            db.execute("UPDATE msgs SET recalled_at=123 WHERE id=1")
+        account = SimpleNamespace(home=str(self.path.parent), archive=str(self.path))
+        with closing(connect(account, write=True)) as db, db:
+            self.assertEqual(db.execute('SELECT txt,source FROM voices WHERE svrid=99').fetchone(), ('旧转写', ''))
+            self.assertEqual(db.execute('SELECT text,recalled_at FROM msgs WHERE id=1').fetchone(), ('合成问候', 123))
+            self.assertEqual(voice.record_official(db, [(99, 'synthetic', 1, '官方转写')]), 1)
+            self.assertEqual(voice.record_official(db, [(99, 'synthetic', 1, '官方转写')]), 0)
+            self.assertEqual(db.execute('SELECT txt,source FROM voices WHERE svrid=99').fetchone(), ('官方转写', 'wx'))
+            self.assertEqual(voice.pending(db), 0)
+            self.assertEqual(db.execute('PRAGMA quick_check').fetchone()[0], 'ok')
+
 
 if __name__ == "__main__":
     unittest.main()

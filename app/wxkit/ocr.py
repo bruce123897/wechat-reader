@@ -21,10 +21,17 @@ def exists(c):
 
 
 def seed(c):
-    """仅写库后台补入历史图片；表情/贴纸不进入队列。"""
+    """首次回填历史图，随后只检查新入库的消息 ID 范围。"""
+    cursor = int(archive.kv_get(c, 'ocr_seed_id', 0))
+    newest = c.execute('select max(id) from msgs').fetchone()[0] or 0
+    if newest <= cursor:
+        return
     with c:
+        table = 'msgs not indexed' if cursor else 'msgs'
         c.execute("insert or ignore into ocrs(msg_id,svrid,chat,ts) "
-                  "select id,svrid,chat,ts from msgs where kind='image'")
+                  f"select id,svrid,chat,ts from {table} where id>? and id<=? and kind='image'",
+                  (cursor, newest))
+        archive.kv_set(c, 'ocr_seed_id', newest)
 
 
 def _due(now):
@@ -40,6 +47,17 @@ def pending(c):
     unknown = c.execute("select count(*) from msgs m where m.kind='image' "
                         "and not exists(select 1 from ocrs o where o.msg_id=m.id)").fetchone()[0]
     return known + unknown
+
+
+def has_pending(c):
+    seed(c)
+    now = time.time()
+    for state, condition, args in ((0, '', ()), (2, 'and ts>=?', (now - RECENT,)),
+                                   (3, 'and attempts<3', ())):
+        if c.execute('select 1 from ocrs where state=? and next_try<=? ' + condition + ' limit 1',
+                     (state, now, *args)).fetchone():
+            return True
+    return False
 
 
 def candidates(acct, row):

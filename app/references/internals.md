@@ -1,6 +1,6 @@
 # 定制版内部结构
 
-本项目使用 v3.0.0 的 Windows 源码，原作者与许可见 ../LICENSE。项目目录下 data/customized 是默认数据目录，可通过 WXKIT_HOME 改写。
+本项目使用 v3.1.1 的 Windows 源码，原作者与许可见 ../LICENSE。项目目录下 data/customized 是默认数据目录，可通过 WXKIT_HOME 改写。
 
 - config.py 管理账号与路径。Windows 平台层提供 DPAPI、系统 OCR、进程和计划任务接口。项目使用已导入密钥读取源库，计划任务名为 wechat-reader-bruce-daemon。
 - keys.py 按数据库相对路径保存密钥表，用 Windows DPAPI 保护文件。旧单钥匙会逐库验证，迁移时保留 keys.bin.bak。只有通过页认证的数据库才登记密钥。

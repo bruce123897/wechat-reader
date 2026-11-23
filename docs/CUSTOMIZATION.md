@@ -1,5 +1,22 @@
 # 现有源码定制记录
 
+## v3.1.1 已安装版本发布（2026-11-23）
+
+基于用户解压的 `D:\WeChat-for-AI-v3.1.1\wechat-reader` 更新同步、镜像、入库和语音处理。保留项目的账号隔离、已有密钥导入、Windows 计划任务名称、默认关闭组件下载及朋友圈预取的设置；原许可与作者署名保留。未运行原版安装器。
+
+准备阶段曾在隔离归档上验证迁移前后消息数和撤回标记数一致。发布时重新核对实际安装目录，与升级准备目录清单的 20 个文件 SHA-256 全部一致。CLI 报告 3.1.1；4 项 `app/tests` 回归通过。两个现有归档以 `mode=ro` 打开，`PRAGMA quick_check` 均为 `ok`，语音结果来源字段存在。
+
+发布核验采用项目内 Python 与 `app/wx.py`，操作限于源码发布和必要说明更新。后台状态文件的心跳陈旧，对应 PID 已退出，当前持续同步待验。环境仍有旧版 `pilk` 解码组件，`silk-python` 尚未安装，新版语音代码支持旧解码组件回退，本次语音端到端待验。现有源码安装脚本按 `app/requirements.txt` 安装依赖；历史全量上游安装器的行为以其实现为准。
+
+复现命令（在仓库根目录运行）如下。
+
+```powershell
+& 'D:\项目\wechat-reader\data\customized\venv\Scripts\python.exe' -B -X utf8 'D:\项目\wechat-reader\app\wx.py' --version
+& 'D:\项目\wechat-reader\data\customized\venv\Scripts\python.exe' -B -X utf8 -m unittest discover -s app/tests -v
+```
+
+发布隐私检查覆盖 Git 管理及待新增文件、安装包内部文件共 123 项，核对本机已知账号标识和密钥，并检查凭据格式及运行数据路径，结果为零发现。安装包的 43 个文件与 `app/` 源码逐字节一致，CRC 通过，原许可字节保持一致。GitHub 现有仓库的私有状态在推送前通过 API 核验。
+
 ## v3.0.0 更新
 
 2026-11-15 从用户提供的 `D:\WeChat-for-AI-v3.0.0.zip` 集成 Windows 版。压缩包 CRC 校验通过，SHA-256 为 `be3192362af449890040dc7690e3dca01741c67d3bf2c22a5ca8a6a5033a7f01`。保留原许可和作者署名。

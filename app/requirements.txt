@@ -1,4 +1,7 @@
 pycryptodome>=3.18
 zstandard>=0.21
-pilk>=0.2
+# --- voice (optional) ---
+# Voice libs: if they fail, text and images still work and the background job installs them later.
+# Only libs with prebuilt wheels for Windows/macOS on Python 3.10+, so no compiler is ever needed.
+silk-python>=0.2.6
 sherpa-onnx>=1.10

@@ -5,17 +5,23 @@
 朋友圈消息：SnsMessage_tmp3 = 别人给我点赞/评论的通知。
 收藏：favorite.db fav_db_item，content 是 <favitem> XML。
 """
+import hashlib
 import json
 import os
 import re
 import sqlite3
+import time
+from contextlib import closing, nullcontext
 
-from . import parse, snsmedia
+from . import archive, parse, snsmedia, sqlite_pages
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS sns(tid INTEGER PRIMARY KEY, user TEXT, ts INT, text TEXT, media INT, loc TEXT,
   link TEXT, likes TEXT, comments TEXT, gone INT DEFAULT 0, media_json TEXT);
 CREATE INDEX IF NOT EXISTS sns_user_ts ON sns(user, ts);
+CREATE INDEX IF NOT EXISTS sns_live_ts ON sns(ts) WHERE gone=0;
+CREATE INDEX IF NOT EXISTS sns_prefetch_ts ON sns(ts DESC, tid DESC) WHERE media>0 AND gone=0;
+CREATE TABLE IF NOT EXISTS sns_content(tid INTEGER PRIMARY KEY, digest BLOB, ts INT);
 CREATE TABLE IF NOT EXISTS sns_notes(id INTEGER PRIMARY KEY, ts INT, type INT, feed INT, user TEXT, nick TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS favs(id INTEGER PRIMARY KEY, type INT, ts INT, src TEXT, text TEXT);
 '''
@@ -54,30 +60,84 @@ def needs_refresh(c):
     return bool(cols) and 'media_json' not in cols
 
 
-def refresh_sns(c, mirror_dir):
+def refresh_sns(c, mirror_dir, *, reader=None, changes=None, page_ids=None):
     p = os.path.join(mirror_dir, 'sns.db')
     if not os.path.exists(p):
         return 0
-    c.executescript(SCHEMA)
-    _migrate(c)
-    s = sqlite3.connect(f'file:{p}?mode=ro', uri=True)
-    rows = [_sns_row(tid, u, x or '') for tid, u, x in s.execute('select tid, user_name, content from SnsTimeLine')]
-    notes = list(s.execute('select local_id, create_time, type, feed_id, from_username, from_nickname, content from SnsMessage_tmp3'))
-    s.close()
-    with c:
-        # 点赞评论会更新，所以用 upsert；原库里删掉的动态不删，标记 gone
+    if changes is None:
+        c.executescript(SCHEMA)
+        _migrate(c)
+    conn = nullcontext(reader) if reader else closing(sqlite3.connect(f'file:{p}?mode=ro', uri=True))
+    with conn as s, c:
+        ids = None if changes is None else changes.get('SnsTimeLine', ())
+        notes_ids = None if changes is None else changes.get('SnsMessage_tmp3', ())
+        source = sqlite_pages.rows(s, 'SnsTimeLine', 'rowid,tid,user_name,cast(content as blob)', ids)
+        if ids is None:
+            previous = {tid: (digest, ts, gone) for tid, digest, ts, gone in c.execute(
+                'select sns_content.tid, digest, sns_content.ts, gone from sns_content join sns using(tid)')}
+            live = {}
+        else:
+            previous = {}
+            source = list(source)
+            for _, tid, _, _ in source:
+                row = c.execute('select digest,sns_content.ts,gone from sns_content join sns using(tid) '
+                                'where sns_content.tid=?', (tid,)).fetchone()
+                if row:
+                    previous[tid] = row
+            live = page_ids.copy()
+            for rowid in ids:
+                live.pop(rowid, None)
+
+        rows, fingerprints, restored = [], [], []
+        for rowid, tid, user, content in source:
+            raw = content or b''
+            digest = hashlib.sha256(raw).digest()[:16]
+            old = previous.get(tid)
+            if old and old[0] == digest:
+                live[rowid] = tid, old[1]
+                if old[2]:
+                    restored.append((tid,))
+                continue
+            row = _sns_row(tid, user, raw.decode('utf-8'))
+            live[rowid] = tid, row[2]
+            rows.append(row)
+            fingerprints.append((tid, digest, row[2]))
+
         c.executemany('insert into sns(tid,user,ts,text,media,loc,link,likes,comments,gone,media_json) '
                       'values(?,?,?,?,?,?,?,?,?,0,?) '
                       'on conflict(tid) do update set likes=excluded.likes, comments=excluded.comments, '
                       'gone=0, media_json=excluded.media_json', rows)
-        live = {r[0] for r in rows}
-        if live:
-            lo = min(r[2] for r in rows)
-            for (tid,) in c.execute('select tid from sns where ts>=? and gone=0', (lo,)).fetchall():
-                if tid not in live:
-                    c.execute('update sns set gone=1 where tid=?', (tid,))
+        c.executemany('insert or replace into sns_content values(?,?,?)', fingerprints)
+        c.executemany('update sns set gone=0 where tid=?', restored)
+        gone = []
+        if live and (ids is None or ids):
+            minimum = min(ts for _, ts in live.values())
+            if ids is None:
+                tids = {tid for tid, _ in live.values()}
+                gone = [(tid,) for tid, in c.execute('select tid from sns where ts>=? and gone=0', (minimum,))
+                        if tid not in tids]
+            else:
+                tids = {tid for tid, _ in live.values()}
+                missing = {page_ids[i][0] for i in ids if i in page_ids}
+                previous_floor = min((ts for _, ts in page_ids.values()), default=None)
+                if previous_floor is None:
+                    missing.update(tid for tid, in c.execute('select tid from sns where gone=0 and ts>=?',
+                                                             (minimum,)))
+                elif minimum < previous_floor:
+                    missing.update(tid for tid, in c.execute(
+                        'select tid from sns where gone=0 and ts>=? and ts<?', (minimum, previous_floor)))
+                gone = [(tid,) for tid in missing - tids]
+            c.executemany('update sns set gone=1 where tid=? and ts>=? and gone=0',
+                          ((tid, minimum) for tid, in gone))
+        if rows or restored or gone:
+            archive.kv_set(c, 'sns_prefetch_revision', time.time_ns())
+        notes = sqlite_pages.rows(s, 'SnsMessage_tmp3',
+                                  'local_id,create_time,type,feed_id,from_username,from_nickname,content', notes_ids)
         c.executemany('insert or replace into sns_notes values(?,?,?,?,?,?,?)', notes)
-    return len(rows)
+    if page_ids is not None:
+        page_ids.clear()
+        page_ids.update(live)
+    return len(live)
 
 
 def refresh_favs(c, mirror_dir):

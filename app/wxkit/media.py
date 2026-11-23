@@ -75,6 +75,34 @@ def guess_xor(acct, n=40):
     return votes.most_common(1)[0][0] if votes else None
 
 
+_IMG_MAGIC = (b'\xff\xd8\xff', b'\x89PNG', b'GIF8', b'wxgf', b'RIFF', b'BM')
+
+
+def v2_samples(acct, n=5):
+    """取几张 V2 图片的开头一块，用来验证候选 AES 密钥。"""
+    out = []
+    for p in glob.glob(os.path.join(_root(acct), 'attach', '*', '*', 'Img', '*.dat')):
+        try:
+            with open(p, 'rb') as f:
+                b = f.read(31)
+        except OSError:
+            continue
+        if len(b) == 31 and b[:4] == b'\x07\x08V2' and b[4:6] == b'\x08\x07':
+            out.append(b[15:31])
+            if len(out) >= n:
+                break
+    return out
+
+
+def aes_fits(key, samples):
+    """候选 AES 密钥解开样本后，开头是不是常见图片格式。没有样本返回 None。"""
+    if not samples:
+        return None
+    from Crypto.Cipher import AES
+    c = AES.new(key, AES.MODE_ECB)
+    return all(c.decrypt(s).startswith(_IMG_MAGIC) for s in samples)
+
+
 def decrypt_dat(acct, data):
     from Crypto.Cipher import AES
     if not _is_v(data):
@@ -88,7 +116,7 @@ def decrypt_dat(acct, data):
         if xor is not None:
             keys.save(acct, img_xor=str(xor))
     if aes is None:
-        raise RuntimeError('没有图片密钥（V2 格式需要）：通过 wx key --file 导入包含图片密钥的已有文件')
+        raise RuntimeError('没有图片密钥（V2 格式需要）：运行 wx key --image')
     al, xl = struct.unpack('<II', data[6:14])
     d = data[15:]
     alp = al + (16 - al % 16) if al % 16 else al + 16

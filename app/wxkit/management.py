@@ -23,7 +23,8 @@ def cmd_status(_db, a):
         print(f'档案库：{n} 条消息，最新 {timeutil.fmt(last) if last else "-"}；已保存撤回原文 {rec} 条；'
               f'大小 {os.path.getsize(acct.archive) >> 20}MB')
         print(f'图片文字：待识别 {ocr.pending(c)} 张')
-        print(f'语音：待转 {voice.pending(c)} 条' + ('' if voice.model_dir() else '（没有语音模型）'))
+        print(f'语音：待转 {voice.pending(c)} 条' + ('' if voice.model_dir() else '（没有语音模型）')
+              + ('' if voice.libs_ready() else '（语音组件还没装上，可按需安装）'))
     else:
         print('档案库：还没建（wx sync）')
     print('密钥：' + ('已保存' if keys.load(acct).get('db') else '没有（wx key）') +
@@ -39,11 +40,13 @@ def cmd_doctor(_db, a):
         nonlocal ok
         ok &= bool(good)
         print(f'{"✓" if good else "✗"} {name}' + ('' if good else f' —— {hint}'))
-    for mod in ('Crypto', 'zstandard', 'pilk', 'sherpa_onnx'):
+    for mod in ('Crypto', 'zstandard'):
         try:
             __import__(mod); chk(f'依赖 {mod}', True)
         except ImportError:
             chk(f'依赖 {mod}', False, '重新运行安装脚本')
+    chk('语音组件（silk-python、sherpa-onnx）', voice.libs_ready(),
+        '可选组件自动下载由 extras_autoinstall 配置控制')
     try:
         acct = config.account(); chk(f'微信账号 {acct.name}', True)
     except SystemExit as e:
@@ -53,15 +56,15 @@ def cmd_doctor(_db, a):
     except SystemExit as e:
         chk('数据库密钥', False, str(e))
     chk('图片密钥', keys.load(acct).get('img_aes'), '可通过已有密钥文件导入')
-    chk('ffmpeg（部分图片需要）', media.ffmpeg(), '可用 wx config ffmpeg <路径> 指定')
+    chk('ffmpeg（部分图片需要）', media.ffmpeg(), '可用 wx config ffmpeg <路径>')
     good, reason = platform.ocr_available()
     chk('图片文字识别引擎', good, reason)
-    chk('语音模型', voice.model_dir(), '可用 wx voice --install 安装')
+    chk('语音模型', voice.model_dir(), '可用 wx voice --install')
     chk('后台同步在运行', daemon.is_running(), 'wx daemon start；开机自启：wx daemon install')
     for name, good, hint in platform.doctor_extra(acct):
         chk(name, good, hint)
     from . import SIGN, CONTACT
-    print('全部正常' if ok else f'有问题请按提示处理，或联系本项目维护者（{CONTACT}）')
+    print('全部正常' if ok else f'有问题，按提示处理；可联系本项目维护者（{CONTACT}）')
     print(SIGN)
 
 
@@ -82,7 +85,13 @@ def cmd_sync(_db, a):
     if not lk.acquire():
         raise SystemExit('!! 后台程序正在运行，--reparse 前先 wx daemon stop')
     t = time.time()
-    changed = mirror.Mirror(acct).update_all()
+    mirrors = mirror.Mirror(acct)
+    changed = mirrors.update_all()
+    while mirrors.scans:
+        previous = mirrors.scans.copy()
+        changed.update(mirrors.update_all())
+        if mirrors.scans == previous:
+            raise SystemExit('!! 微信数据正在写入，镜像校对已保存进度。请稍后重新运行 wx sync。')
     ing = ingest.Ingest(acct)
     res = ing.reparse() if a.reparse else ing.run(changed)
     new = sum(v[0] for k, v in res.items() if k.startswith(('message_', 'biz_message_')))
@@ -133,6 +142,7 @@ def cmd_key(_db, a):
     print(f'{len(paths)} 个数据库密钥校验通过')
 
 
+
 def cmd_config(_db, a):
     cfg = config.load()
     if a.k is None:
@@ -159,8 +169,10 @@ def cmd_voice(db, a):
     from . import voice
     c = db.c
     st = dict(c.execute('select state, count(*) from voices group by state').fetchall())
-    print(f'语音：已转 {st.get(1, 0)}，待转 {st.get(0, 0)}，本地没有数据 {st.get(2, 0)}' +
-          ('' if voice.model_dir() else '；没有语音模型'))
+    cols = {r[1] for r in c.execute('pragma table_info(voices)')}
+    wx = c.execute("select count(*) from voices where source='wx'").fetchone()[0] if 'source' in cols else 0
+    print(f'语音：已转 {st.get(1, 0)}（其中微信官方 {wx}），待转 {voice.pending(c) if wx else st.get(0, 0)}，'
+          f'本地没有数据 {st.get(2, 0)}' + ('' if voice.model_dir() else '；没有语音模型'))
     if a.run:
         acct = config.account()
         print(f'转写了 {voice.work(acct, budget=a.run)} 条')

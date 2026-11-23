@@ -3,7 +3,7 @@ name: wechat-reader
 description: 读本机电脑版微信 4.x 的聊天记录（后台实时同步，防撤回），任何要查微信聊天、新消息、联系人/备注/群成员、转账红包、语音转文字、图片视频文件、朋友圈、收藏的任务都先用它。只读，不能发消息。
 metadata:
   author: Bruce
-  version: 3.0.0
+  version: 3.1.1
   maintainer: Bruce
 ---
 

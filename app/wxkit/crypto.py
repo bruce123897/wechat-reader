@@ -3,6 +3,9 @@
   enc_key = PBKDF2-SHA512(原始密钥, 盐, 256000 次, 32 字节)     盐 = 文件前 16 字节
   mac_key = PBKDF2-SHA512(enc_key, 盐 ^ 0x3a, 2 次, 32 字节)
   第 1 页前 16 字节是盐；解密后换回 'SQLite format 3\\0'。
+
+钥匙有两种：主口令（上面的“原始密钥”，所有库共用，要做 256000 轮）；
+已派生钥匙 enc_key（DerivedKey，某个库自己的，跳过 256000 轮，只派生 mac_key）。
 """
 import hashlib
 import hmac
@@ -17,8 +20,17 @@ SQLITE_HEADER = b'SQLite format 3\x00'
 _derived = {}   # 盐 -> (enc_key, mac_key)，PBKDF2 很慢（约 0.2 秒），每个库只算一次
 
 
+class DerivedKey(bytes):
+    """已派生的单库 enc_key。保存时带 'enc:' 前缀，和主口令区分。"""
+    PREFIX = 'enc:'
+
+
 def derive(raw_key, salt):
-    k = (raw_key, salt)
+    if isinstance(raw_key, DerivedKey):
+        # 2 轮很快，不进缓存，避免和同字节的主口令混在一起。
+        enc = bytes(raw_key)
+        return enc, hashlib.pbkdf2_hmac('sha512', enc, bytes(b ^ 0x3a for b in salt), 2, 32)
+    k = (bytes(raw_key), salt)
     if k not in _derived:
         enc = hashlib.pbkdf2_hmac('sha512', raw_key, salt, 256000, 32)
         mac = hashlib.pbkdf2_hmac('sha512', enc, bytes(b ^ 0x3a for b in salt), 2, 32)
@@ -45,7 +57,7 @@ def decrypt_page(page, pgno, keys):
 
 
 def check_key(raw_key, db_path):
-    """用某个库的第 1 页验证密钥对不对。"""
+    """用某个库的第 1 页验证密钥对不对；raw_key 是 DerivedKey 时按已派生钥匙验证。"""
     with open(db_path, 'rb') as f:
         p1 = f.read(PAGE)
     if len(p1) < PAGE:

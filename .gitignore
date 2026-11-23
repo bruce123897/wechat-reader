@@ -1,6 +1,10 @@
 __pycache__/
 *.py[cod]
 .venv/
+venv/
+.cache/
+cache/
+logs/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
@@ -15,5 +19,11 @@ data/
 *.db-*
 *.sqlite*
 *.log
+keys.bin*
+*.key
+*.pem
+config.json
+status.json
+aliases.json
 .DS_Store
 

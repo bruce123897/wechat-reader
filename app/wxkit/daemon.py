@@ -1,6 +1,6 @@
 """后台常驻程序：盯着微信数据库，有变化就增量解密 + 入库。
 
-  - 每 3 秒看一眼消息库文件的修改时间/大小（几乎不耗 CPU），变了就跑一轮；没变化也每 20 秒（配置 interval）跑一轮兜底
+  - 每秒查看主库和 WAL 的文件签名；签名变化或有待完成的校对时才更新该库；默认每 20 秒做一次兜底检查
   - 一轮 = 镜像增量更新（mirror）→ 入库（ingest）；正常一轮 0.1～1 秒
   - 有待转写的语音就起一个最低优先级的子进程去转（转完自动退出）
   - 同一时间只允许一个实例（锁文件），状态写在 status.json，日志在 logs/daemon.log
@@ -13,11 +13,14 @@ import logging.handlers
 import os
 import subprocess
 import sys
+import threading
 import time
 
 from . import archive, config, extras, ingest, keys, mirror, ocr, platform, voice
 
-POLL = 3
+POLL = 1
+STATUS_INTERVAL = 10
+REPAIR_PAUSE_WARN = 10
 STUCK = 900   # 连续这么久没成功同步就自杀重启
 VOICE_BUDGET = 600
 
@@ -75,15 +78,7 @@ def _below_normal():
 
 
 def _sig(acct):
-    """消息库及其 WAL 的 (修改时间, 大小)。变了说明有新消息。"""
-    out = []
-    for p in mirror.targets(acct):
-        for f in (p, p + '-wal'):
-            try:
-                s = os.stat(f); out.append((f, s.st_mtime_ns, s.st_size))
-            except OSError:
-                pass
-    return out
+    return mirror.signatures(acct)
 
 
 def _prefetch_jobs(c, acct, snsmedia, now, failures):
@@ -130,26 +125,82 @@ class Daemon:
         self._extras_after = 0
         self._malformed_count = 0
         self._pending_changed = set()
+        self._pending_pages = {}
+        self._prefetch_wake = threading.Event()
+        self._prefetch_revision = None
+        self._repair_pauses = {}
+        self._account_at = 0
+        self._status_written = None
+        self._status_at = 0
         self.stat = {'pid': os.getpid(), 'started': int(time.time()), 'cycles': 0, 'errors': 0}
 
     def _setup(self):
+        now = time.monotonic()
+        if self.acct and now < self._account_at:
+            return
         acct = config.account()
+        self._account_at = now + 60
+        cfg = config.load()
+        self._interval = cfg['interval']
+        if cfg['sns_prefetch'] and not getattr(self, '_prefetch_enabled', False):
+            self._prefetch_wake.set()
+        self._prefetch_enabled = cfg['sns_prefetch']
         if not self.acct or acct.path != self.acct.path:
+            if getattr(self, 'mirror', None) and acct.path != self.mirror.acct.path:
+                self._pending_changed.clear()
+                self._pending_pages.clear()
+                self._repair_pauses.clear()
+            if getattr(self, 'ingest', None):
+                self.ingest.close()
             self.acct = acct
             self.mirror = mirror.Mirror(acct)
             self.ingest = ingest.Ingest(acct)
+            self.mirror.before_replace = self.ingest.release_reader
+            self._prefetch_revision = None
+            self._prefetch_wake.set()
             self.stat['account'] = acct.name
             self.log.info('账号 %s', acct.name)
 
     def cycle(self):
-        t = time.time()
-        changed = self.mirror.update_all()
-        self._pending_changed.update(changed)
-        res = self.ingest.run(self._pending_changed)
-        self._pending_changed.clear()
+        t = time.perf_counter()
+        mirror_times = {}
+        self.ingest.timings = {}
+        try:
+            # 上轮暂停过的库这轮先正常入库，WAL 照常更新，校对让一个轮次。
+            resumed = self._repair_pauses
+            changed = self.mirror.update_all(getattr(self, '_observed', None), mirror_times,
+                                             defer_repairs=resumed)
+            self._pending_changed.update(changed)
+            for name in changed:
+                pages = self.mirror.changed_pages.get(name)
+                if pages is None or self._pending_pages.get(name, set()) is None:
+                    self._pending_pages[name] = None
+                else:
+                    self._pending_pages.setdefault(name, set()).update(pages)
+            skip = {name for name in self.mirror.repair_writes
+                    if name not in resumed and not name.startswith('media_')}
+            now = time.monotonic()
+            for name, started in resumed.items():
+                duration = now - started
+                log = self.log.warning if duration > REPAIR_PAUSE_WARN else self.log.info
+                log('镜像 %s 校对入库暂停 %.3fs，进入入库轮次', name, duration)
+            self._repair_pauses = {name: now for name in skip}
+            ready = self._pending_changed - skip
+            self.ingest.pages = {name: self._pending_pages.get(name) for name in ready}
+            res = self.ingest.run(ready, skip=skip)
+            self._pending_changed.difference_update(ready)
+            for name in ready:
+                self._pending_pages.pop(name, None)
+        finally:
+            elapsed = time.perf_counter() - t
+            if elapsed > 1:
+                def format_times(times):
+                    return ', '.join(f'{name}={value:.3f}s' for name, value in times.items()) or '无'
+                self.log.info('同步耗时 %.3fs | 镜像 %s | 入库 %s',
+                              elapsed, format_times(mirror_times), format_times(self.ingest.timings))
         new = sum(v[0] for k, v in res.items() if k.startswith(('message_', 'biz_message_')))
         rec = sum(v[1] for k, v in res.items() if k.startswith(('message_', 'biz_message_')))
-        took = round(time.time() - t, 2)
+        took = round(elapsed, 2)
         self.stat.update(cycles=self.stat['cycles'] + 1, last_cycle=int(time.time()), took=took)
         if new or rec:
             self.stat['last_new'] = int(time.time())
@@ -160,6 +211,11 @@ class Daemon:
         if self.voice_proc and self.voice_proc.poll() is None:
             return
         self.voice_proc = None
+        if not voice.libs_ready():
+            return
+        if not getattr(self, '_voice_requeued', False):
+            self._voice_requeued = True
+            voice.requeue_missing_libs(self.ingest.c)
         if voice.pending(self.ingest.c) and voice.model_dir():
             exe = platform.voice_python(sys.executable)
             with open(os.path.join(config.log_dir(), 'voice.log'), 'a') as log:   # 子进程继承句柄，这边用完就关
@@ -177,7 +233,7 @@ class Daemon:
         if time.time() < self._ocr_after:
             return
         self._ocr_after = time.time() + 60
-        if ocr.pending(self.ingest.c):
+        if ocr.has_pending(self.ingest.c):
             with open(os.path.join(config.log_dir(), 'ocr.log'), 'a', encoding='utf-8') as log:
                 self.ocr_proc = subprocess.Popen(
                     [sys.executable, '-B', '-m', 'wxkit.ocr', str(ocr.BUDGET)],
@@ -200,11 +256,15 @@ class Daemon:
                     stdout=log, stderr=log, **platform.background_options())
 
     def _write_status(self):
-        self.stat['heartbeat'] = int(time.time())
+        now = time.monotonic()
+        if self.stat == self._status_written and now - self._status_at < STATUS_INTERVAL:
+            return
         tmp = status_path() + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(self.stat, f, ensure_ascii=False)
+            json.dump(dict(self.stat, heartbeat=int(time.time())), f, ensure_ascii=False)
         os.replace(tmp, status_path())
+        self._status_written = self.stat.copy()
+        self._status_at = now
 
     def _cycle_error(self, error):
         """前两轮 malformed 只警告，第三轮才重建；返回是否为临时错误。"""
@@ -230,10 +290,13 @@ class Daemon:
         self.log.info('启动 pid=%d', os.getpid())
         last_sig, last_full, fails = None, 0, 0
         while True:
+            started = time.monotonic()
             try:
                 self._setup()
                 sig = _sig(self.acct)
-                if sig != last_sig or time.time() - last_full > config.load()['interval']:
+                if (sig != last_sig or self._pending_changed or self.mirror.has_work(sig)
+                        or time.time() - last_full >= self._interval):
+                    self._observed = sig
                     self.cycle(); last_sig = sig; last_full = time.time()
                     self._voice()
                     self._ocr()
@@ -254,28 +317,39 @@ class Daemon:
             if fails and time.time() - self.stat.get('last_cycle', self.stat['started']) > STUCK:
                 self.log.error('超过 %d 秒没有成功同步，退出让计划任务重新拉起', STUCK)
                 os._exit(1)
-            time.sleep(POLL if fails == 0 else min(60, POLL * 2 ** fails))
+            time.sleep(max(0, POLL - (time.monotonic() - started)) if fails == 0 else min(60, POLL * 2 ** fails))
 
     def _prefetch(self):
-        """后台把新朋友圈图片下载进缓存，防链接过期/删帖。单独线程、异常全吞、限速。"""
-        import threading
-        if not config.load().get('sns_prefetch'):
+        """归档的朋友圈媒体有变化时唤醒，下载积压和失败重试由工作线程自己续跑。"""
+        if not self._prefetch_enabled:
             return
-        if getattr(self, '_prefetch_thread', None) and self._prefetch_thread.is_alive():
-            return
-        self._prefetch_thread = threading.Thread(target=self._prefetch_loop, daemon=True)
-        self._prefetch_thread.start()
+        revision = archive.kv_get(self.ingest.c, 'sns_prefetch_revision', '')
+        if revision != self._prefetch_revision:
+            self._prefetch_revision = revision
+            self._prefetch_wake.set()
+        if not getattr(self, '_prefetch_thread', None) or not self._prefetch_thread.is_alive():
+            self._prefetch_wake.set()
+            self._prefetch_thread = threading.Thread(target=self._prefetch_loop, daemon=True)
+            self._prefetch_thread.start()
 
     def _prefetch_loop(self):
         import sqlite3
         from . import snsmedia
+        delay = None
+        allowed_at = 0
         while True:
+            self._prefetch_wake.wait(delay)
+            time.sleep(max(0, allowed_at - time.monotonic()))
+            self._prefetch_wake.clear()
+            delay = None
             try:
                 if config.load().get('sns_prefetch') and self.acct:
-                    self._prefetch_batch(snsmedia, sqlite3)
+                    allowed_at = time.monotonic() + 60
+                    if self._prefetch_batch(snsmedia, sqlite3):
+                        delay = max(0, allowed_at - time.monotonic())
             except Exception as e:
                 self.log.warning('朋友圈预取出错：%r', e)
-            time.sleep(60)
+                delay = 60
 
     def _prefetch_batch(self, snsmedia, sqlite3):
         acct = self.acct
@@ -297,7 +371,9 @@ class Daemon:
                 return
         finally:
             c.close()
+        self.log.info('朋友圈预存扫描，待下载 %d 项', len(jobs))
         cfg = config.load()
+        retry = False
         for tid, ts, it, kind, key in jobs:
             try:
                 path, note = snsmedia.fetch_item(acct, tid, it, kind=kind,
@@ -310,6 +386,7 @@ class Daemon:
             else:
                 count = failures.get(key, {}).get('count', 0) + 1
                 failures[key] = {'count': count, 'ts': ts}
+                retry |= count < 3
                 self.log.warning('朋友圈预取失败 tid=%s i=%s 第%d次：%s', tid, it['i'], count, note)
             time.sleep(0.5)
         try:
@@ -318,6 +395,7 @@ class Daemon:
             os.replace(state_file + '.tmp', state_file)
         except OSError:
             pass
+        return retry or len(jobs) >= 10
 
     def _reset_mirror(self):
         for src in mirror.targets(self.acct):

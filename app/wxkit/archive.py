@@ -6,7 +6,8 @@
   members  群成员与群昵称
   labels   标签 id → 名字
   sessions 会话列表（未读数、最后一条摘要）
-  voices   语音转写结果（svrid → 文字），state: 0 待转 1 已转 2 无数据
+  voices   语音转写结果（svrid → 文字），state: 0 待转 1 已转 2 无数据；
+           source: wx 微信官方「转文字」，local / 空 本地模型。官方结果一律优先，本地模型不会覆盖它
   cursors  每张原始消息表处理到哪
   kv       杂项状态（new 命令的游标、心跳等）
 """
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS members(room TEXT, user TEXT, gnick TEXT, PRIMARY KEY
 CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS sessions(chat TEXT PRIMARY KEY, unread INT, summary TEXT, last_ts INT,
   sort_ts INT, hidden INT, draft TEXT, last_sender TEXT);
-CREATE TABLE IF NOT EXISTS voices(svrid INTEGER PRIMARY KEY, chat TEXT, ts INT, txt TEXT, state INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS voices(svrid INTEGER PRIMARY KEY, chat TEXT, ts INT, txt TEXT, state INT DEFAULT 0,
+  source TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS voices_state ON voices(state, ts);
 CREATE TABLE IF NOT EXISTS ocrs(
   msg_id INTEGER PRIMARY KEY, svrid INT, chat TEXT, ts INT, txt TEXT DEFAULT '', state INT DEFAULT 0,
@@ -51,7 +53,23 @@ def connect(acct, write=False):
         c.execute('PRAGMA journal_mode=WAL')
         c.execute('PRAGMA synchronous=NORMAL')
         c.executescript(SCHEMA)
+        _upgrade(c)
     return c
+
+
+def _upgrade(c):
+    """旧档案补新列。只加列、不改数据。"""
+    cols = {r[1] for r in c.execute('pragma table_info(voices)')}
+    if 'source' not in cols:
+        with c:
+            c.execute("alter table voices add column source TEXT DEFAULT ''")
+
+    with c:
+        if c.execute("select 1 from sqlite_schema where type='table' and name='sns'").fetchone():
+            c.execute('create index if not exists sns_prefetch_ts on sns(ts desc, tid desc) '
+                      'where media>0 and gone=0')
+        c.execute('create index if not exists ocr_due on ocrs(state,next_try,ts)')
+        c.execute('create index if not exists ocr_recent_due on ocrs(ts,next_try) where state=2')
 
 
 def kv_get(c, k, default=None):
