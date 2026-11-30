@@ -8,27 +8,23 @@ Windows 微信 4.x 本地聊天记录读取与归档工具（v4.0.0 定制版）
 
 ## 让 AI 帮你安装（一键复制）
 
-如果你正在用 **Codex、Claude Code、Cursor、Antigravity、Gemini CLI、DSH 或 WorkBuddy** 等本地 AI 工具，直接复制下面这段话发给它，只靠这个 GitHub 仓库就能完成安装、自检和 Skill 接入：
+如果你正在用 **Codex、Claude Code、Cursor、Antigravity、Gemini CLI、DSH 或 WorkBuddy** 等本地 AI 工具，直接复制下面这段话发给它。**全程只从 GitHub 下载、AI 自动执行、不向你提问**：
 
 ```text
-请帮我在当前电脑安装并配置 GitHub 上的 Wechat Reader（v4.0.0 定制版），按以下步骤执行：
-1. 获取仓库：如果当前还没有项目目录，让我确认安装路径后执行 git clone https://github.com/bruce123897/wechat-reader.git（或下载仓库源码），然后先读取目录里的 app/README.md、app/SKILL.md 和 app/references/ai-clients.md。
-2. 安装运行环境（二选一）：
-   - 如果我提供了离线整合包（WeChat-for-AI-v4.0.0.zip），在仓库根目录运行：
-     .\app\install.ps1 -Archive "<压缩包路径>"
-     （后续用 .\data\customized\runtime\python.exe -E -s -B -X utf8 .\app\wx.py 运行）
-   - 如果只有 GitHub 源码（最常见情况），要求 Python 3.12+，在仓库根目录创建独立虚拟环境并安装依赖：
-     python -m venv .venv
-     .\.venv\Scripts\python.exe -m pip install -r .\app\requirements.txt
-     （后续用 .\.venv\Scripts\python.exe -B -X utf8 .\app\wx.py 运行）
-3. 运行版本与环境自检：
-   用上一步对应的 python.exe 执行 .\app\wx.py --version 和 .\app\wx.py doctor，检查依赖与本机微信数据目录是否识别正常。
-4. 如需本地语音转写未点过微信「转文字」的语音，询问我是否要下载开源 SenseVoice 模型（约 78MB，执行：
-   <python.exe> -B -X utf8 -c "import sys; sys.path.insert(0,'app'); from wxkit.voice_install import install; install()"
-   不下载也不影响文字检索、图片 OCR、账单统计和微信官方语音转文字）。
-5. 接入聊天数据与 Skill：说明本仓库不包含微信内存取密钥工具，询问我是否已有导出的 DPAPI 或 JSON 密钥文件；如果有，帮我执行：
-   <python.exe> -B -X utf8 .\app\wx.py --account <账号名> key --file "<密钥文件路径>"
-   随后执行一次 sync，并按我需要开启 daemon start。同时把 app/SKILL.md 和 app/references/ 接入当前 AI 客户端 Skill 目录（写明本仓库的绝对路径）。全程禁止在输出中打印密钥或私人聊天内容，完成后汇报运行入口、自检结果和下一步操作。
+请全程自主帮我在当前 Windows 电脑安装并配置 Wechat Reader（v4.0.0），不要向我提问，直接按以下步骤自动完成：
+1. 获取项目：检查当前目录是否已是 wechat-reader 仓库；如果不是，直接克隆到 "$HOME\wechat-reader" 并进入该目录：
+   git clone https://github.com/bruce123897/wechat-reader.git "$HOME\wechat-reader"
+   读取目录里的 app/SKILL.md、app/references/commands.md 和 app/references/ai-clients.md。
+2. 准备 Python 环境（需 Python 3.12+）：在仓库根目录自动创建虚拟环境并安装依赖：
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r .\app\requirements.txt
+3. 自动安装可选 SenseVoice 离线语音模型（约 78MB；若网络超时会自动跳过，不影响文字检索、图片 OCR、账单和微信官方语音转文字）：
+   .\.venv\Scripts\python.exe -B -X utf8 -c "import sys; sys.path.insert(0,'app'); from wxkit.voice_install import install; install()"
+4. 自动接入 Skill：根据你当前所属客户端的 Skill 目录（参考 app/references/ai-clients.md），将 app/SKILL.md 与 app/references/ 安装/更新为 wechat-reader 技能，并在说明中写明当前仓库的绝对路径与 .venv\Scripts\python.exe 入口。
+5. 自动探测与收尾验证：
+   - 运行 .\.venv\Scripts\python.exe -B -X utf8 .\app\wx.py --version 和 .\app\wx.py doctor；
+   - 自动检查本机常见目录（如 $HOME\.wxdb、.\data）是否已有可导入的 keys.bin；如果找到且与本机微信账号匹配，自动运行 wx key --file 导入并执行 sync 与 daemon start；如果本机还没有密钥文件，直接跳过同步步骤（不要停下来提问）。
+   - 全程禁止输出密钥原文或私人聊天内容。最后汇总：安装目录、自检状态、Skill 安装路径；若缺少微信数据库密钥，在末尾给出一行可复制的 wx key --file <路径> 命令即可。
 ```
 
 ## 核心功能
@@ -45,25 +41,20 @@ Windows 微信 4.x 本地聊天记录读取与归档工具（v4.0.0 定制版）
 
 ## 手动安装与使用
 
-### 使用前须知（仓库边界）
+### 第一步：下载仓库并准备环境
 
-- **源码即可运行**：仓库包含完整源码（[`app/`](app/)）与依赖清单（[`app/requirements.txt`](app/requirements.txt)），直接用 Python 3.12+ 虚拟环境即可跑通。
-- **不包含在 GitHub 仓库里的两样东西**：
-  1. **微信数据库密钥**：工具本身只导入已有的 DPAPI 或 JSON 密钥文件，不包含内存注入取密钥模块，需用户自备密钥文件。
-  2. **离线整合包（可选）**：GitHub 仓库未附带约 220MB 的离线运行时压缩包（`WeChat-for-AI-v4.0.0.zip`）；需要免配置离线包可联系维护者微信 `bruce_jaychou`。
-
-### 第一步：准备 Python 环境
-
-在仓库根目录创建虚拟环境并安装依赖（Windows 需 Python 3.12+；如已有 `WeChat-for-AI-v4.0.0.zip`，直接改用 `.\app\install.ps1 -Archive <路径>`）：
+从 GitHub 克隆仓库（或下载源码包解压），在仓库根目录用 Python 3.12+ 创建虚拟环境并安装 [`app/requirements.txt`](app/requirements.txt)：
 
 ```powershell
+git clone https://github.com/bruce123897/wechat-reader.git
+cd wechat-reader
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r .\app\requirements.txt
 .\.venv\Scripts\python.exe -B -X utf8 .\app\wx.py --version
 .\.venv\Scripts\python.exe -B -X utf8 .\app\wx.py doctor
 ```
 
-（可选）如需本地离线转写未点过微信「转文字」的语音，可下载 SenseVoice 模型：
+（可选）如需本地转写尚未在微信里点过「转文字」的语音，可在线下载开源 SenseVoice 模型：
 
 ```powershell
 .\.venv\Scripts\python.exe -B -X utf8 -c "import sys; sys.path.insert(0,'app'); from wxkit.voice_install import install; install()"
@@ -71,7 +62,8 @@ python -m venv .venv
 
 ### 第二步：导入密钥并首次同步
 
-准备好本人微信账号对应的 DPAPI 或 JSON 密钥文件后，执行验证与首次同步（多账号按 `--account` 隔离）：
+> [!NOTE]
+> 本工具不含内存注入取密钥模块，同步真实微信数据库前需准备本人账号已导出的 DPAPI 或 JSON 密钥文件。
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
@@ -80,7 +72,7 @@ $py = '.\.venv\Scripts\python.exe'
 ```
 
 > [!TIP]
-> 默认归档目录在 `data/customized/`；若通过离线安装包部署，请将 `$py` 替换为 `.\data\customized\runtime\python.exe`（加 `-E -s` 参数）。如需指定其他归档目录，在运行前设置环境变量 `WXKIT_HOME` 即可。
+> 默认归档目录为 `data/customized/`；如需切换或复用其他归档目录，在运行前设置环境变量 `WXKIT_HOME` 即可。
 
 ### 第三步：启动后台与日常查询
 
@@ -123,7 +115,7 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 路径 | 说明 |
 |---|---|
-| [`app/`](app/) | v4.0.0 定制版主程序、`wxkit` 模块、Skill 与安装脚本 |
+| [`app/`](app/) | v4.0.0 定制版主程序、`wxkit` 模块、Skill 与依赖清单 |
 | [`packages/WechatReader.zip`](packages/WechatReader.zip) | `app/` 源码打包副本 |
 | [`docs/CUSTOMIZATION.md`](docs/CUSTOMIZATION.md) | 定制版本变更、回归测试与本地验收记录 |
 | [`DELIVERY.md`](DELIVERY.md) / [`BLOCKED.md`](BLOCKED.md) | 交付核验摘要与待补齐项 |
