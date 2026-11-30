@@ -1,5 +1,7 @@
 """Use the public v3 CLI against a synthetic archive, including the v2 layout."""
 from contextlib import closing
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
@@ -95,6 +98,58 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT txt,source FROM voices WHERE svrid=99').fetchone(), ('官方转写', 'wx'))
             self.assertEqual(voice.pending(db), 0)
             self.assertEqual(db.execute('PRAGMA quick_check').fetchone()[0], 'ok')
+
+    def test_v4_entry_ignores_python_environment_pollution(self):
+        env = dict(self.env, PYTHONHOME=self.tmp.name, PYTHONPATH=self.tmp.name)
+        proc = subprocess.run(
+            [sys.executable, '-E', '-s', '-B', '-X', 'utf8', str(APP / 'wx.py'), '--version'],
+            env=env, capture_output=True, encoding='utf-8', timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('Wechat Reader v4.0.0', proc.stdout)
+
+    def test_v4_windows_data_path_decodes_relocated_directories(self):
+        from wxkit.platform.paths import _read_ini_path
+
+        directory = Path(self.tmp.name) / '迁移后的文档'
+        directory.mkdir()
+        for encoding in ('utf-8-sig', 'utf-16', 'gbk'):
+            with self.subTest(encoding=encoding):
+                self.assertEqual(_read_ini_path((str(directory) + '\0').encode(encoding)), str(directory))
+
+    def test_v4_successful_sync_clears_stale_error_and_keeps_failure_count(self):
+        mirror = self.path.parent / 'mirror'
+        mirror.mkdir()
+        with closing(sqlite3.connect(mirror / 'session.db')) as db, db:
+            db.execute(
+                'CREATE TABLE SessionTable(username TEXT, unread_count INT, summary TEXT, '
+                'last_timestamp INT, sort_timestamp INT, is_hidden INT, draft TEXT, '
+                'last_sender_display_name TEXT)'
+            )
+        script = (
+            'import sys; sys.path.insert(0, sys.argv[1]); '
+            'from wxkit.daemon import Daemon; '
+            'runner = Daemon(); runner.stat.update(error="synthetic failure", errors=1); '
+            'runner._setup(); runner.cycle(); '
+            'assert "error" not in runner.stat; '
+            'assert runner.stat["errors"] == 1 and runner.stat["cycles"] == 1; '
+            'runner.ingest.close()'
+        )
+        proc = subprocess.run(
+            [sys.executable, '-E', '-s', '-B', '-X', 'utf8', '-c', script, str(APP)],
+            env=self.env, capture_output=True, encoding='utf-8', timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_v4_runtime_detects_missing_model_and_recovers(self):
+        from wxkit import runtime
+
+        output = io.StringIO()
+        with patch.object(runtime, 'model_dir', return_value=self.tmp.name), redirect_stdout(output):
+            self.assertEqual(runtime.main(), 1)
+        self.assertIn('✗ 语音模型', output.getvalue())
+        # The real installation must still load its bundled model after the controlled failure.
+        self.assertTrue(all(good for _, good, _ in runtime.self_check()))
 
 
 if __name__ == "__main__":

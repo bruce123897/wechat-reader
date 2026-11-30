@@ -108,7 +108,7 @@ def daemon_spawn(python_exe, entry, cwd):
     """启动独立同步后台进程。"""
     import subprocess
     w = os.path.join(os.path.dirname(python_exe), 'pythonw.exe')
-    return subprocess.Popen([w if os.path.exists(w) else python_exe, entry, 'daemon', 'run'], cwd=cwd,
+    return subprocess.Popen([w if os.path.exists(w) else python_exe, '-E', '-s', entry, 'daemon', 'run'], cwd=cwd,
                             creationflags=0x00000008 | 0x00000200,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, close_fds=True)
@@ -122,7 +122,7 @@ def autostart_install(python_exe, entry, cwd):
     w = os.path.join(os.path.dirname(exe), 'pythonw.exe')
     exe = w if os.path.exists(w) else exe
     ps = f'''
-$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '"{entry}" daemon run' -WorkingDirectory '{cwd}'
+$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '-E -s "{entry}" daemon run' -WorkingDirectory '{cwd}'
 $t1 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
 $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Priority 7

@@ -17,7 +17,7 @@
   daemon    后台常驻循环
   cli       wx 命令入口
 """
-__version__ = '3.1.1'
+__version__ = '4.0.0'
 __author__ = 'Bruce'
 
 NAME = 'Wechat Reader'

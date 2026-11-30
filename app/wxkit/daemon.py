@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import archive, config, extras, ingest, keys, mirror, ocr, platform, voice
+from . import archive, config, ingest, keys, mirror, ocr, platform, runtime, voice
 
 POLL = 1
 STATUS_INTERVAL = 10
@@ -121,8 +121,6 @@ class Daemon:
         self.voice_proc = None
         self.ocr_proc = None
         self._ocr_after = 0
-        self.extras_proc = None
-        self._extras_after = 0
         self._malformed_count = 0
         self._pending_changed = set()
         self._pending_pages = {}
@@ -202,6 +200,7 @@ class Daemon:
         rec = sum(v[1] for k, v in res.items() if k.startswith(('message_', 'biz_message_')))
         took = round(elapsed, 2)
         self.stat.update(cycles=self.stat['cycles'] + 1, last_cycle=int(time.time()), took=took)
+        self.stat.pop('error', None)
         if new or rec:
             self.stat['last_new'] = int(time.time())
             self.log.info('新消息 %d 条，撤回 %d 条，用时 %.2fs', new, rec, took)
@@ -220,7 +219,7 @@ class Daemon:
             exe = platform.voice_python(sys.executable)
             with open(os.path.join(config.log_dir(), 'voice.log'), 'a') as log:   # 子进程继承句柄，这边用完就关
                 self.voice_proc = subprocess.Popen(
-                    [exe, '-m', 'wxkit.voice', str(VOICE_BUDGET)], cwd=os.path.dirname(os.path.dirname(__file__)),
+                    [*runtime.command(exe), '-m', 'wxkit.voice', str(VOICE_BUDGET)], cwd=os.path.dirname(os.path.dirname(__file__)),
                     stdout=subprocess.DEVNULL, stderr=log, **platform.background_options())
 
     def _ocr(self):
@@ -236,24 +235,9 @@ class Daemon:
         if ocr.has_pending(self.ingest.c):
             with open(os.path.join(config.log_dir(), 'ocr.log'), 'a', encoding='utf-8') as log:
                 self.ocr_proc = subprocess.Popen(
-                    [sys.executable, '-B', '-m', 'wxkit.ocr', str(ocr.BUDGET)],
+                    [*runtime.command(), '-B', '-m', 'wxkit.ocr', str(ocr.BUDGET)],
                     cwd=os.path.dirname(os.path.dirname(__file__)),
                     stdout=subprocess.DEVNULL, stderr=log, **platform.background_options())
-
-    def _extras(self):
-        """缺语音模型或图片转换组件时开子进程下载；不论成败，RETRY 秒内不再试。"""
-        if self.extras_proc and self.extras_proc.poll() is None:
-            return
-        self.extras_proc = None
-        if time.time() < self._extras_after:
-            return
-        self._extras_after = time.time() + extras.RETRY
-        if extras.missing():
-            with open(os.path.join(config.log_dir(), 'extras.log'), 'a', encoding='utf-8') as log:
-                self.extras_proc = subprocess.Popen(
-                    [sys.executable, '-B', '-m', 'wxkit.extras'],
-                    cwd=os.path.dirname(os.path.dirname(__file__)),
-                    stdout=log, stderr=log, **platform.background_options())
 
     def _write_status(self):
         now = time.monotonic()
@@ -301,8 +285,6 @@ class Daemon:
                     self._voice()
                     self._ocr()
                 self._prefetch()
-                if config.load().get("extras_autoinstall"):
-                    self._extras()
                 fails = 0
                 self._malformed_count = 0
             except SystemExit as e:   # 没有密钥等：记下来，过一会再试

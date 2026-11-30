@@ -7,7 +7,7 @@
 后台程序发现有待转的语音时，单独起一个低优先级子进程跑 `python -m wxkit.voice`，转完就退出，
 这样平时后台程序本身不用把 200MB 的模型留在内存里。
 流程：media_*.db 的 VoiceInfo(svr_id → silk 数据) → silk-python 解码成 16k PCM → SenseVoice 识别。
-解码库或识别库缺了（老版本装的 pilk、或安装时没装上）不把语音标成失败，留着等后台补装后再转。
+解码库或识别库缺了（老版本装的 pilk、或安装时没装上）不把语音标成失败，留着等重新运行安装包补齐后再转。
 结果写进档案库 voices 表，并补到对应消息的 text 里（[语音 7秒] 转写内容），这样搜索也能搜到。
 """
 import array
@@ -25,9 +25,14 @@ MODEL_FILES = ('model.int8.onnx', 'tokens.txt')
 
 
 def model_dir():
+    from . import runtime
+
     d = os.path.join(config.DATA, 'models', 'sensevoice')
     if all(os.path.exists(os.path.join(d, f)) for f in MODEL_FILES):
         return d
+    bundled = runtime.model_dir()
+    if all(os.path.isfile(os.path.join(bundled, name)) for name in MODEL_FILES):
+        return bundled
     # 本机已有的模型（例如以前装过的工具里带的）直接复制一份过来
     for old in glob.glob(os.path.expanduser(r'~/Documents/*/models/sensevoice')):
         if all(os.path.exists(os.path.join(old, f)) for f in MODEL_FILES):
@@ -108,7 +113,7 @@ def recognizer(threads=2):
         import sherpa_onnx
         d = model_dir()
         if not d:
-            raise RuntimeError('没有语音模型：运行安装脚本下载，或把 sensevoice 模型放到 ' + os.path.join(config.DATA, 'models'))
+            raise RuntimeError('没有语音模型：重新运行安装包（模型随包提供），或把 sensevoice 模型放到 ' + os.path.join(config.DATA, 'models'))
         _rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=os.path.join(d, 'model.int8.onnx'), tokens=os.path.join(d, 'tokens.txt'),
             use_itn=True, num_threads=threads)
@@ -118,7 +123,7 @@ def recognizer(threads=2):
 def libs_ready():
     """解码库（silk-python，老环境里的 pilk 也行）和识别库都在才返回 True。"""
     import importlib, importlib.util
-    importlib.invalidate_caches()   # 后台常驻进程里也要看得到子进程刚补装的库
+    importlib.invalidate_caches()   # 后台常驻进程里也要看得到重新安装后补齐的库
     has = lambda m: importlib.util.find_spec(m) is not None
     return (has('pysilk') or has('pilk')) and has('sherpa_onnx')
 
@@ -205,8 +210,7 @@ def pending(c):
 def work(acct, limit=None, budget=None):
     """转写待处理语音，新的优先。budget：最多跑多少秒。返回处理条数。"""
     c = archive.connect(acct, write=True)
-    import_legacy(c)
-    if not libs_ready():   # 缺库时一条都不碰，免得整批被标成“识别失败”；后台补装后自动接着转
+    if not libs_ready():   # 缺库时一条都不碰，免得整批被标成“识别失败”；重新运行安装包补齐后自动接着转
         c.close()
         return 0
     requeue_missing_libs(c)

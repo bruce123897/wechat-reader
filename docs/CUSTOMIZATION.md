@@ -1,5 +1,30 @@
 # 现有源码定制记录
 
+## v4.0.0 离线升级（2026-11-30）
+
+从用户提供的 Windows 压缩包 `WeChat-for-AI-v4.0.0.zip` 集成运行时隔离、离线依赖、语音模型、组件检查、微信文档目录识别和本地诊断报告。原压缩包 CRC 通过，SHA-256 为 `2826b1b35f1291355ba637ebacdfebd5178b3950da2eec2a89082e36445f435e`。采用包内当前许可文件，保留原版权声明。定制版名称和维护者沿用本项目设置。
+
+运行时安装到项目 `data/customized/runtime`，共享语音模型安装到 `data/customized/models/sensevoice`。账号归档继续按 `WXKIT_HOME` 隔离。旧项目 venv 通过 `app/wx.py` 自动转交新运行时，因此已有 Skill 的命令入口可以继续调用。项目密钥命令沿用 `key --file PATH`，安装脚本只准备项目离线组件。依赖版本及组件哈希分别记录在 `app/runtime-lock.json` 和 `app/runtime-manifest.txt`，运行时、模型及私人数据由 `data/` 的 Git 排除规则隔离。
+
+离线安装后 7 项组件自检通过，Python 为 3.12.16。实际执行 ffmpeg 成功，SenseVoice 模型加载成功。8 项回归覆盖旧归档和官方转写优先、联系人别名与支付通知、图片密钥错误、受污染 Python 环境、迁移文档路径识别、缺模型故障与恢复、同步成功后清除旧错误状态。
+
+两个本机账号执行 `--account ACCOUNT sync` 和只读聚合查询均退出 0，归档 `PRAGMA quick_check` 为 `ok`，升级前已归档的撤回内容哈希对照一致。首次手动同步遇到正在写入的数据，保留断点后重跑成功。首次后台运行遇到旧镜像 malformed，自动重建后恢复同步；修复了恢复后仍展示旧错误的状态问题。历史错误计数和本地日志继续记录故障。后台新启动后验证连续成功轮次和新鲜心跳。诊断报告保存在项目运行数据目录。
+
+验收命令如下，均使用项目内的绝对路径。
+
+```powershell
+& 'D:\项目\wechat-reader\app\install.ps1' -Archive 'D:\WeChat-for-AI-v4.0.0.zip'
+& 'D:\项目\wechat-reader\data\customized\runtime\python.exe' -E -s -B -X utf8 'D:\项目\wechat-reader\app\wx.py' --version
+& 'D:\项目\wechat-reader\data\customized\runtime\python.exe' -E -s -B -X utf8 -m unittest discover -s app/tests -v
+$env:WXKIT_HOME = 'D:\项目\wechat-reader\data\codex-v3'
+& 'D:\项目\wechat-reader\data\customized\runtime\python.exe' -E -s -B -X utf8 'D:\项目\wechat-reader\app\wx.py' --account ACCOUNT sync
+& 'D:\项目\wechat-reader\data\customized\runtime\python.exe' -E -s -B -X utf8 'D:\项目\wechat-reader\app\wx.py' doctor --report
+```
+
+`ACCOUNT` 使用本机账号选择结果。本轮逐账号手动同步发生在本项目后台启动前，持续同步通过 `daemon start` 验证。原生 OCR、具体 WXGF 媒体样本和语音准确度未在此次升级中重新验收。
+
+本次发布隐私检查覆盖 133 个文件及包内条目，结果为零发现；仓库检查覆盖 86 个文件并验证原有历史完整。48 个源码包条目与工作区源码一致，运行时和模型安装后的 SHA-256 与离线组件清单一致。GitHub 私有状态经 API 核验。
+
 ## v3.1.1 已安装版本发布（2026-11-23）
 
 基于用户解压的 `D:\WeChat-for-AI-v3.1.1\wechat-reader` 更新同步、镜像、入库和语音处理。保留项目的账号隔离、已有密钥导入、Windows 计划任务名称、默认关闭组件下载及朋友圈预取的设置；原许可与作者署名保留。未运行原版安装器。

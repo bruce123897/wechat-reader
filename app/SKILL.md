@@ -3,15 +3,15 @@ name: wechat-reader
 description: 读本机电脑版微信 4.x 的聊天记录（后台实时同步，防撤回），任何要查微信聊天、新消息、联系人/备注/群成员、转账红包、语音转文字、图片视频文件、朋友圈、收藏的任务都先用它。只读，不能发消息。
 metadata:
   author: Bruce
-  version: 3.1.1
+  version: 4.0.0
   maintainer: Bruce
 ---
 
 # Wechat Reader
 
-后台运行时自动同步、保留已捕获的撤回原文。语音和图片文字由已配置的后台组件处理。可选组件自动下载和朋友圈预存由项目配置控制。时间一律北京时间。
+后台运行时自动同步、保留已捕获的撤回原文。语音和图片文字由已配置的后台组件处理。运行组件和语音模型由离线压缩包提供，朋友圈预存由项目配置控制。时间一律北京时间。
 
-在保存 Wechat Reader 的本机目录下，用 `data/customized/venv/Scripts/python.exe` 运行 `app/wx.py`。下文的 `wx` 表示此项目入口。若本机 Skill 另有明确的 `WXKIT_HOME` 设置，在同一次终端调用中设置它再运行。其他目录下用上述两个项目文件的绝对路径。
+在保存 Wechat Reader 的本机目录下，用 `data/customized/runtime/python.exe -E -s -B` 运行 `app/wx.py`。下文的 `wx` 表示此项目入口。若本机 Skill 另有明确的 `WXKIT_HOME` 设置，在同一次终端调用中设置它再运行。其他目录下用上述两个项目文件的绝对路径。
 
 ## 查询入口
 

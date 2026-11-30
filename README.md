@@ -2,9 +2,9 @@
 
 定制版作者与维护者 **Bruce** ｜ 微信 **bruce_jaychou**
 
-当前主线为 [app/](app/) 中的 Windows v3.1.1 定制版。后台按数据变化增量同步，语音优先采用微信官方转文字结果，支持联系人别名、图片文字检索和微信支付通知统计。CLI 使用独立虚拟环境，默认数据位于 `data/customized/`。[运行与安装说明](app/README.md)
+当前主线为 [app/](app/) 中的 Windows v4.0.0 定制版。Python、语音模型和媒体组件由原始离线包安装到项目目录。支持后台增量同步、微信官方语音转文字、联系人别名、图片文字检索和微信支付通知统计。[运行与安装说明](app/README.md)
 
-[v3.1.1 Windows 安装包](packages/WechatReader.zip) · [本地 Agent 接入指南](app/references/ai-clients.md) · [交付记录](DELIVERY.md)
+[v4.0.0 Windows 源码包](packages/WechatReader.zip) · [本地 Agent 接入指南](app/references/ai-clients.md) · [交付记录](DELIVERY.md)
 
 此前独立实现和验收保留在 `src/`、`scripts/`、`tests/`。下方的安装命令与数据规模属于独立实现。当前版本验收见 [定制记录](docs/CUSTOMIZATION.md)。
 

@@ -634,7 +634,8 @@ def build():
     s = add('fav', cmd_fav, '收藏'); s.add_argument('q', nargs='?'); s.add_argument('-n', type=int, default=20)
     s = add('sql', cmd_sql, '直接查档案库（只读 SQL；表结构见 references/internals.md）'); s.add_argument('query')
     add('status', _management, '运行状态', maxc=False)
-    add('doctor', _management, '全面自检', maxc=False)
+    s = add('doctor', _management, '全面自检', maxc=False)
+    s.add_argument('--report', action='store_true', help='保存诊断文本，内含本机路径和账号目录名')
     s = add('sync', _management, '立即同步一次（后台在跑时只等它跑完一轮）', maxc=False)
     s.add_argument('--reparse', action='store_true', help='整理规则更新后重新整理全部消息')
     s = add('daemon', _management, '后台同步：start / stop / install（开机自启）/ uninstall / run', maxc=False)
@@ -643,7 +644,7 @@ def build():
     s.add_argument('--file', help='明确指定属于当前账号的 DPAPI 或 JSON 密钥文件')
     s = add('config', _management, '看/改配置：wx config [项] [值]', maxc=False); s.add_argument('k', nargs='?'); s.add_argument('v', nargs='?')
     s = add('voice', _management, '语音转写进度；--run 秒数 立即转一批', maxc=False); s.add_argument('--run', type=float)
-    s.add_argument('--install', action='store_true', help='下载或补装语音模型；失败就跳过')
+    s.add_argument('--install', action='store_true', help='（已停用）4.0 起语音组件随安装包提供，只提示怎么补')
     return p
 
 

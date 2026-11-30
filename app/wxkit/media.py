@@ -23,6 +23,7 @@ import struct
 import subprocess
 
 from . import platform, config, keys, timeutil
+from .components import ffmpeg
 
 V1_KEY = b'cfcd208495d565ef'
 
@@ -131,19 +132,7 @@ def _ext(b):
 
 
 class NeedFfmpeg(RuntimeError):
-    """缺图片转换组件；后台会自动下载，识字不因此消耗重试次数。"""
-
-
-def ffmpeg():
-    """依次用：手动配置的路径、系统里装的、后台自动下载的（imageio-ffmpeg 自带的那份）。"""
-    found = config.load().get('ffmpeg') or shutil.which('ffmpeg')
-    if found:
-        return found
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        return None
+    """缺图片转换组件（随安装包提供）；识字不因此消耗重试次数。"""
 
 
 # ---------- wxgf（微信自家 HEVC 封装）----------
@@ -241,7 +230,7 @@ def hevc_info(stream):
 def _run_ff(args, what):
     ff = ffmpeg()
     if not ff:
-        raise NeedFfmpeg('这张图是微信 HEVC 格式（wxgf），需要 ffmpeg 才能转；后台会自动下载，'
+        raise NeedFfmpeg('这张图是微信 HEVC 格式（wxgf），需要 ffmpeg 才能转；ffmpeg 随安装包提供，缺失时重新运行安装包，'
                          '也可以 wx config ffmpeg <路径> 指定已有的')
     r = subprocess.run([ff, '-hide_banner', '-loglevel', 'error', '-y'] + args, capture_output=True,
                        **platform.background_options())

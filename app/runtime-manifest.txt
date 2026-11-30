@@ -1,0 +1,6 @@
+python=3.12.16+20261124
+runtime_file=runtime.zip
+runtime_sha256=84951e85daf5dde1a2eb0ba6c763def3ff99de31e9e5f406ba0019dc451203ec
+need_mb=602
+model:model.int8.onnx=c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51
+model:tokens.txt=f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc

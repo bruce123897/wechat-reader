@@ -63,15 +63,25 @@ def wechat_roots():
     return out
 
 
+def account_activity(path):
+    """返回账号消息库文件的最新修改时间，未找到消息库时返回 0。"""
+    paths = glob.iglob(os.path.join(path, 'db_storage', 'message', 'message_*.db'))
+    latest = 0
+    for file in paths:
+        try:
+            latest = max(latest, os.path.getmtime(file))
+        except OSError:
+            continue
+    return latest
+
+
 def accounts():
     """所有带 db_storage 的账号目录，按最近活跃排序。返回 [(目录名, 完整路径)]。"""
     found = []
     for root in wechat_roots():
         for d in glob.glob(os.path.join(root, '*', 'db_storage')):
             acct_dir = os.path.dirname(d)
-            msg = glob.glob(os.path.join(d, 'message', 'message_*.db'))
-            mt = max((os.path.getmtime(f) for f in msg), default=0)
-            found.append((mt, os.path.basename(acct_dir), acct_dir))
+            found.append((account_activity(acct_dir), os.path.basename(acct_dir), acct_dir))
     found.sort(reverse=True)
     return [(n, p) for _, n, p in found]
 
