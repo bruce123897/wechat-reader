@@ -1,101 +1,111 @@
 # Wechat Reader
 
-定制版作者与维护者 **Bruce** ｜ 微信 **bruce_jaychou**
+Windows 微信 4.x 本地聊天记录读取与归档工具（v4.0.0 定制版），由 **Bruce**（微信 `bruce_jaychou`）维护。
 
-当前主线为 [app/](app/) 中的 Windows v4.0.0 定制版。Python、语音模型和媒体组件由原始离线包安装到项目目录。支持后台增量同步、微信官方语音转文字、联系人别名、图片文字检索和微信支付通知统计。[运行与安装说明](app/README.md)
+只读解析本机微信数据库，在后台持续增量同步并保留撤回前正文；支持全文检索、图片文字识别、官方语音转文字、账单统计，以及通过 Skill 接入本地 AI Agent。
 
-[v4.0.0 Windows 源码包](packages/WechatReader.zip) · [本地 Agent 接入指南](app/references/ai-clients.md) · [交付记录](DELIVERY.md)
+[让 AI 帮你安装](#让-ai-帮你安装一键复制) · [手动安装与使用](#手动安装与使用) · [命令参考](app/references/commands.md) · [Agent 接入指南](app/references/ai-clients.md) · [更新日志](app/更新日志.md)
 
-此前独立实现和验收保留在 `src/`、`scripts/`、`tests/`。下方的安装命令与数据规模属于独立实现。当前版本验收见 [定制记录](docs/CUSTOMIZATION.md)。
+## 让 AI 帮你安装（一键复制）
 
-本地微信聊天记录读取与归档工具，围绕后台同步、消息解析、会话查询和上下文检索构建完整使用流程。
+如果你正在用 **Codex、Claude Code、Cursor、Antigravity、Gemini CLI、DSH 或 WorkBuddy** 等本地 AI 工具，直接复制下面这段话发给它，让它按仓库说明自动完成部署、自检和 Skill 接入：
 
-已独立接入本机 Windows 微信 4.x 源数据库，提供 SQLite 归档、后台增量同步、联系人与群、查询、媒体和本地语音任务队列。真实本机验收已入库 215,513 条消息；验收边界见 [ACCEPTANCE](docs/ACCEPTANCE.md)，剩余事项见 [BLOCKED](BLOCKED.md)。
-
-目标流程：微信数据源 → 消息解析与增量归档 → 会话与上下文检索 → CLI / Skill 调用。
-
-Python + SQLite 为数据核心；网页、MCP 和向量检索尚未实现。
-
-功能范围见 [SCOPE](docs/SCOPE.md)，项目路线见 [ROADMAP](docs/ROADMAP.md)，技术取舍见 [DECISIONS](docs/DECISIONS.md)。仓库保持私有。
-
-代码、文档、修复通过真实 Git 提交持续保存。私人聊天、数据库、密钥和运行日志不纳入仓库。
-
-## 安装与自检
-
-Python 3.12+，本项目独立虚拟环境；不覆盖全局 `wx` 或已安装 Skill。
-
-```powershell
-& 'D:\项目\wechat-reader\scripts\install.ps1' -Voice
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' 'D:\项目\wechat-reader\scripts\acceptance.py'
+```text
+请帮我安装并配置当前电脑上的 Wechat Reader（v4.0.0 定制版），按以下步骤执行：
+1. 先定位或引导我确认 Wechat Reader 仓库目录（如尚未下载，先确认安装路径后从 https://github.com/bruce123897/wechat-reader.git 克隆），然后读取仓库里的 app/README.md、app/SKILL.md 和 app/references/ai-clients.md。
+2. 检查离线安装包（例如 D:\WeChat-for-AI-v4.0.0.zip）：如果找不到，先向我询问压缩包路径；找到后在仓库根目录运行：
+   .\app\install.ps1 -Archive "<离线安装包路径>"
+   把独立 Python 3.12 运行时、SenseVoice 模型和媒体组件安装到项目内的 data/customized/（不要干扰系统 Python 或其他已装工具）。
+3. 用项目内 Python 验证版本与环境自检：
+   .\data\customized\runtime\python.exe -E -s -B -X utf8 .\app\wx.py --version
+   .\data\customized\runtime\python.exe -E -s -B -X utf8 .\app\wx.py doctor
+4. 询问我是否已有微信密钥文件（DPAPI 或 JSON）；如果有，指导或帮我执行：
+   .\data\customized\runtime\python.exe -E -s -B -X utf8 .\app\wx.py --account <账号名> key --file "<密钥文件路径>"
+   随后执行一次 sync，并按我需要决定是否运行 daemon start 开启后台增量同步。全程不要在输出中打印密钥原文或私人聊天内容。
+5. 将当前目录下的 app/SKILL.md 和 app/references/ 接入到我正在使用的 AI 客户端 Skill 目录（在说明中写明本仓库的绝对路径以便调用），最后再跑一次 --version 和 status 汇报安装路径、运行状态和可执行的下一步命令。
 ```
 
-不需要语音依赖时省略 `-Voice`。依赖按 lock 文件固定；pilk 在 Windows 可能需要已有 C++ 编译工具。可选模型由下面的显式命令下载约 78MB 到本项目 data/models，不上传音频：
+## 核心功能
+
+| 能力 | 说明 |
+|---|---|
+| **后台增量同步** | 按变更页面实时同步聊天、会话与联系人到独立 SQLite 归档，不改动微信原库、不重启微信。 |
+| **防撤回归档** | 在后台已捕获的消息即使后续被撤回，原文仍会保留在本地归档中，可通过 `events` 查询。 |
+| **检索与上下文** | 支持按会话/时段阅读、多词与正则搜索、命中前后上下文展开，以及账号级联系人别名。 |
+| **语音转文字** | 优先采用微信官方已转文字结果；未转换的语音由本地离线 SenseVoice 模型按需转写。 |
+| **图片文字与媒体** | 支持解密本地 V1/V2 DAT 图片、调用本机微信 OCR 检索图片内文字，并支持按需缓存朋友圈媒体。 |
+| **账单与转账统计** | 汇总微信转账、红包收支与微信支付商户消费/退款通知，按单号自动去重。 |
+| **Agent Skill 接入** | 内置 [`app/SKILL.md`](app/SKILL.md)，让本地 AI 直接帮你查聊天、翻记录、导账单。 |
+
+## 手动安装与使用
+
+当前主线代码位于 [`app/`](app/)，配套源码包位于 [`packages/WechatReader.zip`](packages/WechatReader.zip)。更细的环境参数可看 [app/README.md](app/README.md)。
+
+### 第一步：安装离线运行环境
+
+准备好 `WeChat-for-AI-v4.0.0.zip` 离线压缩包后，在仓库根目录打开 PowerShell 运行安装脚本（会把独立 Python 3.12、SenseVoice 模型和 ffmpeg 装到项目内 `data/customized/`，不联网、不改系统环境）：
 
 ```powershell
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' 'D:\项目\wechat-reader\scripts\download_voice_model.py'
+.\app\install.ps1 -Archive 'D:\WeChat-for-AI-v4.0.0.zip'
 ```
 
-## 接入自己的微信数据
+### 第二步：导入密钥并首次同步
+
+准备好本人微信账号对应的 DPAPI 或 JSON 密钥文件后，执行验证与首次同步（多账号按 `--account` 隔离）：
 
 ```powershell
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader discover
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader configure --source '实际账号目录'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader probe
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader sync
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader doctor --max-age 120
+$py = '.\data\customized\runtime\python.exe'
+& $py -E -s -B -X utf8 .\app\wx.py --account <账号名> key --file <密钥文件路径>
+& $py -E -s -B -X utf8 .\app\wx.py --account <账号名> sync
 ```
 
-`discover` 在本机输出账号路径，请不要对外转发。`configure` 的 source 是含 db_storage 的账号目录。默认只读导入同账号现有 DPAPI keys.bin；也可 `--key-file '密钥文件路径'` 明确提供含 db（64位hex）的 JSON 或 DPAPI JSON。验证通过后密钥文件复制到本项目 data/keys；不自动抓取进程内存、不依赖旧工具进程或档案。只配置一个活动源，多账号数据可累计归档并按 account 隔离查询；其他账号需各自有效密钥。
+> [!TIP]
+> 默认归档目录在 `data/customized/`；如果要指定其他归档目录（例如已有 Skill 使用的 `data/codex-v3/`），在运行命令前设置环境变量 `WXKIT_HOME` 即可。
 
-当前支持观测到的微信 4.x / 4096页 / SQLCipher4 配置。变化分片完整对账，不限制更新回看窗口；指纹一致时跳过，`sync --full` 强制重解析。源文件只读，不建立源侧临时库/SHM。写入只允许本项目 data/。明文归档属于私人数据，Git 忽略并不等于加密。
-
-## 查询与导出
-
-所有命令默认 JSON 输出，失败退出码为2。`--db` 是顶层参数，可用 data/ 内其他归档路径；未指定时使用 data/archive.db。
-
-`doctor` 默认检查归档与同步错误；加 `--source` 同时校验当前源目录及密钥（即使源指纹没变化也验证）。
+### 第三步：启动后台与日常查询
 
 ```powershell
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader find '关键词'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader inbox --unread
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader search '关键词' --limit 50
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader read --account ACCOUNT --chat USER --since '2026-11-01T00:00:00+08:00' --until '2026-11-02T00:00:00+08:00'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader context 123 --radius 6
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader msg 123
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader members ROOM --account ACCOUNT
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader new --account ACCOUNT --consume
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader export --account ACCOUNT --chat USER --format json --output 'D:\项目\wechat-reader\data\exports\chat.json'
+$py = '.\data\customized\runtime\python.exe'
+
+# 启动并确认后台同步状态
+& $py -E -s -B -X utf8 .\app\wx.py daemon start
+& $py -E -s -B -X utf8 .\app\wx.py status
+
+# 常用只读查询
+& $py -E -s -B -X utf8 .\app\wx.py inbox --unread
+& $py -E -s -B -X utf8 .\app\wx.py new
+& $py -E -s -B -X utf8 .\app\wx.py find '联系人关键词'
+& $py -E -s -B -X utf8 .\app\wx.py read '联系人' 50
+& $py -E -s -B -X utf8 .\app\wx.py search '关键词' --since 7d
 ```
 
-将 ACCOUNT/USER/ROOM/数字编号替换为实际查询返回值。备注 remark、昵称 nick、微信号 alias 分开；重名需明确 user。过滤还支持 `--sender`、`--kind`；时间为 Unix秒或带时区ISO，区间 `[since,until)`。关键词是字面子串。`next_cursor` 配合相同过滤条件的 `--cursor` 稳定翻页，即使同步期间更新消息时间也保持起始快照。
+### 常用命令速览
 
-`new` 返回归档事件（包含消息更新/撤回）；默认不移动本工具阅读位置，显式 `--consume` 才消费返回部分，不改微信未读数。`read`、`search`、`msg` 不截断单条长消息。导出读取全部匹配消息，支持 json/csv/md，CSV对公式前缀转义。
+完整参数与时间写法（如 `2h`、`3d`、`今天`、`"10-17 14:00"`）见 [命令参考](app/references/commands.md)。
 
-## 后台与语音
+| 命令 | 用途 |
+|---|---|
+| `wx new` / `wx inbox --unread` | 查看上次读取后的新消息或当前未读会话 |
+| `wx find` / `wx alias` | 按备注、昵称、微信号或 wxid 查人，或设置常用别名 |
+| `wx read` / `wx search` / `wx msg` | 阅读会话、全文搜索（含图片 OCR 文字）或按编号看原文 |
+| `wx pay` / `wx spend` | 统计转账红包净额或微信支付商户付款/退款记录 |
+| `wx events --kind recall` | 查看撤回、进退群等系统事件与已保存的撤回原文 |
+| `wx media` / `wx sns` / `wx fav` | 导出聊天图片/视频/文件、查询或下载朋友圈与收藏内容 |
+| `wx export` / `wx doctor --report` | 导出聊天记录（md/txt/json/csv/html）或生成本地诊断报告 |
 
-```powershell
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader daemon start --interval 20
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader daemon status
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader daemon stop
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader media 123 --copy
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader voice enqueue --id 123
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader voice run --id 123 --model 'D:\项目\wechat-reader\data\models\faster-whisper-tiny'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader voice work --limit 10 --model 'D:\项目\wechat-reader\data\models\faster-whisper-tiny'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader voice status --id 123
-```
+## 隐私与安全边界
 
-后台仅启动本项目独立进程，锁、心跳和日志均在 data/；不替换旧计划任务、不重启微信。停止使用请求文件，完成当前安全批次后退出。同步自动登记未撤回语音到独立队列；`voice run/work` 在另一个进程按需解密语音源库、转写并持久保存，文字查询不用等待。worker 失败、模型不可用、文件不存在均有明确状态；`voice retry --id 123` 可重试。tiny 模型仅验证可运行，转写准确度未作人工评测。
+- **只读不写原库**：只读解析微信本地数据，不发送消息、不改动微信客户端文件，也不主动注入微信进程抓内存。
+- **本地隔离存储**：归档数据库、密钥文件、语音模型与运行日志均存放在已加入 `.gitignore` 的 `data/` 目录；本仓库保持私有。
+- **AI 交互提醒**：让云端大模型分析聊天片段时，发给模型的文本片段会按对应 AI 客户端的隐私策略处理。
 
-本地图片支持普通格式及V1/V2 DAT解密；WXGF封装明确 unsupported。用 media_kind、format、variant 区分本体与缩略图；source_media_missing=true 表示原媒体未找到，即使封面可读也不能说视频可读。媒体未下载、哈希不符、同名歧义均有明确状态。撤回只保留撤回前已采集的正文，不能恢复此前未采集内容。
+## 仓库结构与文档
 
-## 合成演示与真实复验
-
-```powershell
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' -m wechat_reader --db 'D:\项目\wechat-reader\data\synthetic.db' import 'D:\项目\wechat-reader\examples\synthetic.json'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' 'D:\项目\wechat-reader\scripts\local_acceptance.py'
-& 'D:\项目\wechat-reader\.venv\Scripts\python.exe' 'D:\项目\wechat-reader\scripts\local_media_acceptance.py'
-```
-
-local 脚本会读取已配置的本机数据，输出统计而不输出正文；首次配置且恰好一个账号可解锁时可给 local_acceptance 加 `--setup`。运行前若自有后台正在同步，可先停止本项目 daemon 以避免单实例锁竞争。保留 data/archive.db、data/keys、模型、配置与验收 JSON 以续跑；不用的明文探针见 BLOCKED.md。
-
-仓库内 Skill：[wechat-reader-local](skills/wechat-reader-local/SKILL.md)，直接读取入口即可调用。本次未写入全局技能目录。
+| 路径 | 说明 |
+|---|---|
+| [`app/`](app/) | v4.0.0 定制版主程序、`wxkit` 模块、Skill 与离线安装脚本 |
+| [`packages/WechatReader.zip`](packages/WechatReader.zip) | v4.0.0 源码发布包 |
+| [`docs/CUSTOMIZATION.md`](docs/CUSTOMIZATION.md) | 定制版本变更、回归测试与本地验收记录 |
+| [`DELIVERY.md`](DELIVERY.md) / [`BLOCKED.md`](BLOCKED.md) | 交付核验摘要与待补齐项 |
+| `src/` · `scripts/` · `tests/` | 早期独立原型实现及相关脚本（历史参考，见 [ACCEPTANCE.md](docs/ACCEPTANCE.md)） |
+| [`app/LICENSE`](app/LICENSE) | 上游版权与使用许可 |
